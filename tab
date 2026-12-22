@@ -1,0 +1,626 @@
+--[[ RIVALS (Roblox) チートスクリプト v3.3
+     機能 : ESP（壁越しハイライト）/ エイムアシスト /
+            レイジボット（相手の真下を中心に相手を見ながら高速周回＋自動射撃）/
+            Backstabレイジ（相手の真後ろに常に位置取り＋自動射撃）/
+            ハイド（マップ中心を円に高速旋回）
+     変更 : Backstabレイジ追加 / レイジ周回を高速・至近距離に / 検知範囲(FOV・距離)を無限に
+     操作 :
+       [PC]
+         E           押下中 → エイムアシスト
+         RightShift  エイムアシスト ON/OFF
+         F2          ESP ON/OFF
+         F3          レイジボット ON/OFF
+         H           ハイド ON/OFF
+         F4          UIパネル表示 / 非表示
+         F5          Backstabレイジ ON/OFF
+       [スマホ]
+         右上の UI ボタン … UIパネル表示 / 非表示
+         パネル内の各項目をタップ → ON/OFF
+         右側の AIM ボタン … 押している間エイムアシスト
+]]
+
+local Players    = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS        = game:GetService("UserInputService")
+local VIM        = game:GetService("VirtualInputManager")
+
+local LP = Players.LocalPlayer
+
+local CFG = {
+    -- エイムアシスト（検知範囲は無限）
+    Aimbot           = true,
+    AimKey           = Enum.KeyCode.E,          -- 押している間だけ吸い付く (PC)
+    ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
+    FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
+    Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
+    TeamCheck        = true,
+    MaxDistance      = math.huge,               -- 捕捉距離 ※無限
+
+    -- レイジボット（自動射撃 / 検知範囲は無限）
+    RageBot          = true,
+    ToggleRageKey    = Enum.KeyCode.F3,
+    RageFOV          = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
+    RageMaxDistance  = math.huge,               -- 捕捉距離 ※無限
+    
+    -- レイジボット周回（相手の真下を中心に相手を見ながら回る）
+    RageOrbit        = true,
+    RageOrbitRadius  = 2,      -- 周回半径(studs) ※小さいほど相手に近い
+    RageOrbitSpeed   = 99999,   -- 周回速度(度/秒) ※1080=1秒に3回転。マイナスで逆回転
+    RageOrbitYOffset = -7,   -- 高さ補正(studs)。マイナスで相手の足元寄りを周回
+
+    -- Backstabレイジ（相手の真後ろに常に位置取り。RageOrbitより優先）
+    RageBackstab        = true,
+    ToggleBackstabKey   = Enum.KeyCode.F5,
+    RageBackstabDist    = 2,    -- 相手の背後に取る距離(studs)
+    RageBackstabYOffset = 2,    -- 高さ補正(studs)
+
+    -- ハイド（マップ中心を円に高速旋回）
+    Hide             = false,
+    ToggleHideKey    = Enum.KeyCode.H,
+    HideCenter       = Vector3.new(0, 0, 0),
+    HideRadius       = 10000,
+    HideSpeed        = 99999,
+    HideFaceTangent  = true,
+
+    -- ESP
+    ESP              = true,
+    ToggleEspKey     = Enum.KeyCode.F2,
+    Fill             = Color3.fromRGB(255, 60, 60),
+    FillTransparency = 0.35,
+}
+
+-- 再実行時のクリーンアップ
+pcall(function() RunService:UnbindFromRenderStep("RivalsCheatAim") end)
+pcall(function() RunService:UnbindFromRenderStep("RivalsCheatRageOrbit") end)
+pcall(function() RunService:UnbindFromRenderStep("RivalsCheatHide") end)
+for _, d in ipairs(workspace:GetDescendants()) do
+    if d.Name == "RC_ESP" then d:Destroy() end
+end
+pcall(function()
+    local cg = game:GetService("CoreGui"):FindFirstChild("RivalsCheatGui")
+    if cg then cg:Destroy() end
+end)
+pcall(function()
+    local pg = LP:FindFirstChild("PlayerGui")
+    local g = pg and pg:FindFirstChild("RivalsCheatGui")
+    if g then g:Destroy() end
+end)
+
+local function isEnemy(plr)
+    if plr == LP then return false end
+    if CFG.TeamCheck then
+        local my, their = LP.Team, plr.Team
+        if my and their and my == their then return false end
+    end
+    return true
+end
+
+local function getBody(plr)
+    if not plr then return nil end
+    local char = plr.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return nil end
+    local root = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+    if not root then return nil end
+    local head = char:FindFirstChild("Head") or root
+    return char, root, head
+end
+
+-- ===== ESP =====
+local espCache = {}
+
+local function updateESP()
+    local seen = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isEnemy(plr) then
+            local char = getBody(plr)
+            if char then
+                seen[char] = true
+                local hl = espCache[char]
+                if not hl then
+                    hl = Instance.new("Highlight")
+                    hl.Name = "RC_ESP"
+                    hl.Adornee = char
+                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    hl.OutlineColor = Color3.new(1, 1, 1)
+                    hl.OutlineTransparency = 0
+                    hl.Parent = char
+                    espCache[char] = hl
+                end
+                hl.FillColor = CFG.Fill
+                hl.FillTransparency = CFG.FillTransparency
+                hl.Enabled = CFG.ESP
+            end
+        end
+    end
+    for char, hl in pairs(espCache) do
+        if not seen[char] then
+            hl:Destroy()
+            espCache[char] = nil
+        end
+    end
+end
+
+-- ===== ターゲット探索（エイム/レイジ共用） =====
+-- fov / maxDist に math.huge を渡すと範囲無制限
+-- 距離が同じ場合はカメラに近い方を優先
+local function findTargetInfo(cam, fov, maxDist)
+    if not cam then return nil end
+    local vp = cam.ViewportSize
+    local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+    local bestInfo, bestScore = nil, fov
+    local camPos = cam.CFrame.Position
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isEnemy(plr) then
+            local char, root, head = getBody(plr)
+            if char and root and head then
+                local dist = (root.Position - camPos).Magnitude
+                if dist <= maxDist then
+                    local sp, onScreen = cam:WorldToViewportPoint(head.Position)
+                    if onScreen and sp.Z > 0 then
+                        local score = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                        -- 無限FOVでも同点になりにくいよう、わずかに距離で補正
+                        if score >= bestScore and fov == math.huge then
+                            score = score + dist * 0.0001
+                        end
+                        if score < bestScore or (bestInfo == nil and bestScore == math.huge) then
+                            bestScore = score
+                            bestInfo = { plr = plr, char = char, root = root, head = head }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestInfo
+end
+
+local function findTarget(cam, fov, maxDist)
+    local info = findTargetInfo(cam, fov, maxDist)
+    return info and info.head or nil
+end
+
+-- ===== 射撃シミュレート =====
+local function sendClick(down)
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+    local ok = pcall(function()
+        VIM:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, down, game, 0)
+    end)
+    if not ok then
+        -- VIMが使えないエグゼキューター向けフォールバック（ツールを直接発火）
+        local char = LP.Character
+        local tool = char and char:FindFirstChildOfClass("Tool")
+        if tool and down then pcall(function() tool:Activate() end) end
+    end
+end
+
+-- ===== レイジボット状態 =====
+local rageInfo = nil          -- {plr, char, root, head} ロック中のターゲット
+local rageOrbitAngle = nil    -- 現在の周回角度(rad)
+local rageOrbitPlr = nil      -- 周回対象のプレイヤー（変更検知用）
+local rageOrbitDir = 1        -- 周回方向 (+1 / -1)
+
+local function resetRageOrbit()
+    rageOrbitAngle = nil
+    rageOrbitPlr = nil
+    rageOrbitDir = 1
+end
+
+-- ===== エイム + レイジボット（カメラ更新の直後に実行） =====
+local fireDown = false
+local nextFire = 0
+local aimHeld = false   -- スマホのAIMボタン押下中フラグ
+
+RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    -- レイジボット：ターゲットをロックして即スナップ
+    local rageTarget = nil
+    if CFG.RageBot then
+        local locked = nil
+        if rageInfo then
+            local char, root, head = getBody(rageInfo.plr)
+            if char and root and head and (root.Position - cam.CFrame.Position).Magnitude <= CFG.RageMaxDistance then
+                locked = { plr = rageInfo.plr, char = char, root = root, head = head }
+            end
+        end
+        rageInfo = locked or findTargetInfo(cam, CFG.RageFOV, CFG.RageMaxDistance)
+        if rageInfo then
+            rageTarget = rageInfo.head
+            local camPos = cam.CFrame.Position
+            if (rageTarget.Position - camPos).Magnitude > 0.001 then
+                cam.CFrame = CFrame.lookAt(camPos, rageTarget.Position)
+            end
+        end
+    else
+        rageInfo = nil
+        resetRageOrbit()
+    end
+
+    -- エイムアシスト（PC: Eキー / スマホ: AIMボタン押下中、レイジがターゲットを持っていないとき）
+    if CFG.Aimbot and not rageTarget and (aimHeld or UIS:IsKeyDown(CFG.AimKey)) then
+        local part = findTarget(cam, CFG.FOV, CFG.MaxDistance)
+        if part then
+            local alpha = 1 - (1 - math.clamp(CFG.Smooth, 0, 1)) ^ (dt * 60)
+            cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, part.Position), alpha)
+        end
+    end
+
+    -- レイジボット：射撃
+    if CFG.RageBot and rageTarget then
+        if CFG.RageHoldFire then
+            if not fireDown then
+                fireDown = true
+                sendClick(true)
+            end
+        else
+            local now = os.clock()
+            if now >= nextFire then
+                nextFire = now + CFG.RageFireDelay
+                sendClick(true)
+                task.delay(0.03, function() sendClick(false) end)
+            end
+        end
+    elseif fireDown then
+        fireDown = false
+        sendClick(false)
+    end
+end)
+
+-- ===== レイジボット移動：Backstab（相手の真後ろ固定） / 周回（相手の真下を中心に高速で回る） =====
+-- カメラ更新より前に動かすことで、同じフレームのカメラスナップが最新位置に合う
+local function rageOrbitStep(dt)
+    if not CFG.RageBot or CFG.Hide then return end
+    if not CFG.RageOrbit and not CFG.RageBackstab then return end
+    local info = rageInfo
+    if not info then return end
+
+    local char, root, head = getBody(info.plr)
+    if not char or not root then return end
+
+    local myChar = LP.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return end
+
+    local enemyPos = root.Position
+    local look = head and head.Position or enemyPos
+
+    -- Backstab：相手が向いている方向の真反対（真後ろ）に毎フレーム固定
+    if CFG.RageBackstab then
+        local lv = root.CFrame.LookVector
+        local flat = Vector3.new(lv.X, 0, lv.Z)
+        if flat.Magnitude < 0.001 then
+            flat = Vector3.new(0, 0, -1)
+        else
+            flat = flat.Unit
+        end
+
+        local dist = math.max(CFG.RageBackstabDist, 0.5)
+        local pos = enemyPos - flat * dist + Vector3.new(0, CFG.RageBackstabYOffset, 0)
+
+        if (look - pos).Magnitude < 0.01 then
+            look = pos + flat
+        end
+
+        myRoot.CFrame = CFrame.lookAt(pos, look)
+        myRoot.AssemblyLinearVelocity = Vector3.zero
+        myRoot.AssemblyAngularVelocity = Vector3.zero
+        return
+    end
+
+    -- ターゲットが変わったら周回を初期化
+    if rageOrbitPlr ~= info.plr then
+        rageOrbitPlr = info.plr
+        rageOrbitAngle = nil
+    end
+
+    local radius = math.max(CFG.RageOrbitRadius, 0.5)  -- 0.5以上にクランプ
+
+    if rageOrbitAngle == nil then
+        local dx = myRoot.Position.X - enemyPos.X
+        local dz = myRoot.Position.Z - enemyPos.Z
+        if dx * dx + dz * dz < 1 then
+            rageOrbitAngle = math.random() * math.pi * 2
+        else
+            rageOrbitAngle = math.atan2(dz, dx)
+        end
+        rageOrbitDir = (math.random(0, 1) == 0) and 1 or -1
+    end
+
+    rageOrbitAngle = (rageOrbitAngle + math.rad(CFG.RageOrbitSpeed) * rageOrbitDir * dt) % (math.pi * 2)
+
+    local pos = Vector3.new(
+        enemyPos.X + math.cos(rageOrbitAngle) * radius,
+        enemyPos.Y + CFG.RageOrbitYOffset,
+        enemyPos.Z + math.sin(rageOrbitAngle) * radius
+    )
+
+    if (look - pos).Magnitude < 0.01 then
+        look = pos + Vector3.new(1, 0, 0)
+    end
+
+    myRoot.CFrame = CFrame.lookAt(pos, look)
+    myRoot.AssemblyLinearVelocity = Vector3.zero
+    myRoot.AssemblyAngularVelocity = Vector3.zero
+end
+
+RunService:BindToRenderStep("RivalsCheatRageOrbit", Enum.RenderPriority.Camera.Value - 1, rageOrbitStep)
+
+-- ===== ハイド：マップ中心を円に高速旋回 =====
+local orbitAngle = nil
+local hideY = nil
+
+local function resetOrbit()
+    orbitAngle = nil
+    hideY = nil
+end
+
+local function hideStep(dt)
+    if not CFG.Hide then return end
+    local char = LP.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    local c = CFG.HideCenter
+    if orbitAngle == nil then
+        orbitAngle = math.atan2(root.Position.Z - c.Z, root.Position.X - c.X)
+        hideY = root.Position.Y
+    end
+
+    orbitAngle = (orbitAngle + math.rad(CFG.HideSpeed) * dt) % (math.pi * 2)
+
+    local pos = Vector3.new(
+        c.X + math.cos(orbitAngle) * CFG.HideRadius,
+        hideY,
+        c.Z + math.sin(orbitAngle) * CFG.HideRadius
+    )
+
+    local look
+    if CFG.HideFaceTangent then
+        local a2 = orbitAngle + 0.08
+        look = Vector3.new(c.X + math.cos(a2) * CFG.HideRadius, hideY, c.Z + math.sin(a2) * CFG.HideRadius)
+    else
+        look = Vector3.new(c.X, hideY, c.Z)
+    end
+
+    root.CFrame = CFrame.lookAt(pos, look)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+RunService:BindToRenderStep("RivalsCheatHide", Enum.RenderPriority.Character.Value + 1, hideStep)
+
+RunService.Heartbeat:Connect(updateESP)
+
+-- ===== GUI =====
+local IS_TOUCH = UIS.TouchEnabled
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "RivalsCheatGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = false
+local ok = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+if not ok or not gui.Parent then gui.Parent = LP:WaitForChild("PlayerGui") end
+
+local COL_BG   = Color3.fromRGB(14, 14, 18)
+local COL_TEXT = Color3.fromRGB(240, 240, 245)
+local COL_ON   = Color3.fromRGB(110, 255, 150)
+local COL_OFF  = Color3.fromRGB(150, 150, 160)
+local COL_ROW  = Color3.fromRGB(30, 30, 38)
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "ToggleUIBtn"
+toggleBtn.Size = UDim2.fromOffset(44, 44)
+toggleBtn.AnchorPoint = Vector2.new(1, 0)
+toggleBtn.Position = UDim2.new(1, -10, 0, 8)
+toggleBtn.BackgroundColor3 = COL_BG
+toggleBtn.BackgroundTransparency = 0.15
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Text = "X"
+toggleBtn.TextColor3 = COL_TEXT
+toggleBtn.TextSize = 16
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.AutoButtonColor = true
+toggleBtn.Parent = gui
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 10)
+toggleCorner.Parent = toggleBtn
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.fromOffset(248, 368)
+panel.AnchorPoint = Vector2.new(1, 0)
+panel.Position = UDim2.new(1, -10, 0, 58)
+panel.BackgroundColor3 = COL_BG
+panel.BackgroundTransparency = 0.15
+panel.BorderSizePixel = 0
+panel.Parent = gui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 10)
+panelCorner.Parent = panel
+
+local title = Instance.new("TextLabel")
+title.BackgroundTransparency = 1
+title.Position = UDim2.new(0, 12, 0, 8)
+title.Size = UDim2.new(1, -24, 0, 18)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = COL_TEXT
+title.Text = "RIVALS Cheat"
+title.Parent = panel
+
+local rowLabels = {}
+
+local function makeRow(y, key, onClick)
+    local b = Instance.new("TextButton")
+    b.Name = key .. "Btn"
+    b.Size = UDim2.new(1, -20, 0, 42)
+    b.Position = UDim2.new(0, 10, 0, y)
+    b.BackgroundColor3 = COL_ROW
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = true
+    b.Text = ""
+    b.Parent = panel
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 8)
+    c.Parent = b
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.Size = UDim2.new(1, -24, 1, 0)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 15
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = COL_OFF
+    lbl.Text = key .. "  [OFF]"
+    lbl.Active = false
+    lbl.Parent = b
+
+    rowLabels[key] = lbl
+    b.Activated:Connect(onClick)
+end
+
+local function setRow(key, on)
+    local lbl = rowLabels[key]
+    if lbl then
+        lbl.Text = key .. "  [" .. (on and "ON" or "OFF") .. "]"
+        lbl.TextColor3 = on and COL_ON or COL_OFF
+    end
+end
+
+local function refreshGui()
+    setRow("Aimbot", CFG.Aimbot)
+    setRow("RageBot", CFG.RageBot)
+    setRow("ESP", CFG.ESP)
+    setRow("Hide Orbit", CFG.Hide)
+    setRow("Rage Orbit", CFG.RageOrbit)
+    setRow("Backstab", CFG.RageBackstab)
+end
+
+makeRow(32, "Aimbot", function()
+    CFG.Aimbot = not CFG.Aimbot
+    refreshGui()
+end)
+makeRow(80, "RageBot", function()
+    CFG.RageBot = not CFG.RageBot
+    refreshGui()
+end)
+makeRow(128, "ESP", function()
+    CFG.ESP = not CFG.ESP
+    refreshGui()
+end)
+makeRow(176, "Hide Orbit", function()
+    CFG.Hide = not CFG.Hide
+    if CFG.Hide then resetOrbit() end
+    refreshGui()
+end)
+makeRow(224, "Rage Orbit", function()
+    CFG.RageOrbit = not CFG.RageOrbit
+    if CFG.RageOrbit then resetRageOrbit() end
+    refreshGui()
+end)
+makeRow(272, "Backstab", function()
+    CFG.RageBackstab = not CFG.RageBackstab
+    if CFG.RageBackstab then resetRageOrbit() end
+    refreshGui()
+end)
+
+local hint = Instance.new("TextLabel")
+hint.BackgroundTransparency = 1
+hint.Position = UDim2.new(0, 12, 0, 320)
+hint.Size = UDim2.new(1, -24, 0, 36)
+hint.Font = Enum.Font.Gotham
+hint.TextSize = 10
+hint.TextXAlignment = Enum.TextXAlignment.Left
+hint.TextYAlignment = Enum.TextYAlignment.Top
+hint.TextWrapped = true
+hint.TextColor3 = Color3.fromRGB(160, 160, 175)
+if IS_TOUCH then
+    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム"
+else
+    hint.Text = "E:aim  RShift:aim  F2:ESP  F3:rage  H:hide  F5:back  F4:UI"
+end
+hint.Parent = panel
+
+refreshGui()
+
+local function syncToggleText()
+    toggleBtn.Text = panel.Visible and "X" or "UI"
+end
+
+toggleBtn.Activated:Connect(function()
+    panel.Visible = not panel.Visible
+    syncToggleText()
+end)
+syncToggleText()
+
+if IS_TOUCH then
+    local aimBtn = Instance.new("TextButton")
+    aimBtn.Name = "AimBtn"
+    aimBtn.Size = UDim2.fromOffset(76, 76)
+    aimBtn.AnchorPoint = Vector2.new(1, 0.5)
+    aimBtn.Position = UDim2.new(1, -16, 0.62, 0)
+    aimBtn.BackgroundColor3 = CFG.Fill
+    aimBtn.BackgroundTransparency = 0.45
+    aimBtn.BorderSizePixel = 0
+    aimBtn.Text = "AIM"
+    aimBtn.TextColor3 = Color3.new(1, 1, 1)
+    aimBtn.TextSize = 18
+    aimBtn.Font = Enum.Font.GothamBold
+    aimBtn.Parent = gui
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(1, 0)
+    c.Parent = aimBtn
+
+    aimBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            aimHeld = true
+            aimBtn.BackgroundTransparency = 0.15
+        end
+    end)
+    aimBtn.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch
+            or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            aimHeld = false
+            aimBtn.BackgroundTransparency = 0.45
+        end
+    end)
+end
+
+-- ===== キーボード操作（PC用） =====
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    local k = input.KeyCode
+    if k == CFG.ToggleAimKey then
+        CFG.Aimbot = not CFG.Aimbot
+        refreshGui()
+    elseif k == CFG.ToggleEspKey then
+        CFG.ESP = not CFG.ESP
+        refreshGui()
+    elseif k == CFG.ToggleRageKey then
+        CFG.RageBot = not CFG.RageBot
+        refreshGui()
+    elseif k == CFG.ToggleBackstabKey then
+        CFG.RageBackstab = not CFG.RageBackstab
+        if CFG.RageBackstab then resetRageOrbit() end
+        refreshGui()
+    elseif k == CFG.ToggleHideKey then
+        CFG.Hide = not CFG.Hide
+        if CFG.Hide then resetOrbit() end
+        refreshGui()
+    elseif k == Enum.KeyCode.F4 then
+        panel.Visible = not panel.Visible
+        syncToggleText()
+    end
+end)
