@@ -1,11 +1,14 @@
---[[ RIVALS (Roblox) チートスクリプト v4.0
+--[[ RIVALS (Roblox) チートスクリプト v4.2
      機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
             レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
             Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
             ハイド（マップ中心を円に高速旋回）/
             ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）/
-            Rapid Fire（ガン連射）/ Fast Melee（近接高速振り）
-     変更 : ItemLibrary.Items を直接書き換える方式（rscripts版）を統合
+            Rapid Fire（ガン連射）/ Fast Melee（近接高速振り）/
+            Remote Rage（RIVALS内部モジュール直叩きのリモート射撃）/
+            設定パネル（数値項目をタップで編集）/
+            Weapon 1 スロット選択（Primary / Secondary / Melee を切替）
+     変更 : 設定パネル追加 / 数値項目をUIから変更可能に / Weapon 1 を Primary・Secondary・Melee から選択可能に
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -17,10 +20,13 @@
          F5          Backstabレイジ ON/OFF
          F6          Rapid Fire ON/OFF
          F7          Fast Melee ON/OFF
+         F8          Remote Rage ON/OFF
        [スマホ]
          右上の UI ボタン … UIパネル表示 / 非表示
          パネル内の各項目をタップ → ON/OFF
          パネル下部のプレイヤー名をタップ → ターゲット除外のON/OFF
+         パネル右上の「設定」 → 数値項目の編集パネル
+         「Weapon 1: …」をタップ → Primary / Secondary / Melee を切替
          右側の AIM ボタン … 押している間エイムアシスト（体も向く）
 ]]
 
@@ -30,6 +36,8 @@ local UIS        = game:GetService("UserInputService")
 local VIM        = game:GetService("VirtualInputManager")
 
 local LP = Players.LocalPlayer
+
+local RIVALS_GAME_ID = 6035872082
 
 local CFG = {
     -- ターゲット除外リスト [UserId] = プレイヤー名
@@ -41,7 +49,7 @@ local CFG = {
     ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
-    AimTurnBody      = false,                 -- エイム/レイジ中に体もターゲット方向へ向ける
+    AimTurnBody      = true,                 -- エイム/レイジ中に体もターゲット方向へ向ける
     TeamCheck        = true,
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
@@ -81,6 +89,13 @@ local CFG = {
     ToggleMeleeKey   = Enum.KeyCode.F7,
     FastMeleeDelay   = 0.05,   -- 連打間隔(秒) 小さいほど速い
 
+    -- Remote Rage（RIVALS内部モジュールを直接叩いてリモート射撃）
+    RemoteRage          = false,
+    ToggleRemoteKey     = Enum.KeyCode.F8,
+    RemoteRageFireRate  = 0.0005,      -- 送信間隔(秒)
+    RemoteRageRange     = 500,         -- ターゲット捕捉距離(studs)
+    RemoteRageSlots     = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
+
     -- ESP
     ESP              = false,
     ToggleEspKey     = Enum.KeyCode.F2,
@@ -92,6 +107,7 @@ local CFG = {
 pcall(function() RunService:UnbindFromRenderStep("RivalsCheatAim") end)
 pcall(function() RunService:UnbindFromRenderStep("RivalsCheatRageOrbit") end)
 pcall(function() RunService:UnbindFromRenderStep("RivalsCheatHide") end)
+pcall(function() RunService:UnbindFromRenderStep("RivalsCheatRemoteRestore") end)
 for _, d in ipairs(workspace:GetDescendants()) do
     if d.Name == "RC_ESP" then d:Destroy() end
 end
@@ -409,7 +425,6 @@ RunService.Heartbeat:Connect(updateESP)
 -- RIVALS 本体（GameId 6035872082）の ReplicatedStorage.Modules.ItemLibrary.Items を直接書き換える。
 -- 銃：リコイル/スプレッド/精度を 0、クールダウンを 0.001 秒に（Sniper / Crossbow / Bow / RPG は除外）
 -- 近接：各種クールダウンを 0.001 秒に
-local RIVALS_GAME_ID = 6035872082
 local GUN_EXCEPTIONS = {
     Sniper   = true,
     Crossbow = true,
@@ -588,6 +603,276 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
+-- ===== Remote Rage（RIVALS 内部モジュール直叩き：リモート射撃） =====
+-- FighterController / SpectateController / Modules.Utility / Modules.EnumLibrary を使い、
+-- Remotes.Replication.Fighter.UseItem:FireServer を送信する。
+-- CFG.RemoteRage が ON のときだけ動作。
+local Remote = {
+    ready = false,
+    repS = nil,
+    util = nil,
+    enum = nil,
+    fighterCtrl = nil,
+    spectateCtrl = nil,
+    deflecting = {},
+    lastFire = 0,
+}
+
+local function cref(v)
+    if type(cloneref) == "function" then
+        local ok, res = pcall(cloneref, v)
+        if ok then return res end
+    end
+    return v
+end
+
+local function tryWait(parent, name, timeout)
+    if not parent then return nil end
+    local child = parent:FindFirstChild(name)
+    if child then return child end
+    local ok, res = pcall(function() return parent:WaitForChild(name, timeout or 5) end)
+    if ok then return res end
+    return nil
+end
+
+local function initRemoteRage()
+    if Remote.ready then return true end
+    local ok = pcall(function()
+        local repS = cref(game:GetService("ReplicatedStorage"))
+        local modules = tryWait(repS, "Modules", 5)
+        if not modules then error("Modules not found") end
+        local utilMod = tryWait(modules, "Utility", 5)
+        local enumMod = tryWait(modules, "EnumLibrary", 5)
+        if not utilMod or not enumMod then error("Utility/EnumLibrary not found") end
+
+        local playerScripts = LP:FindFirstChild("PlayerScripts") or tryWait(LP, "PlayerScripts", 5)
+        local controllers = tryWait(playerScripts, "Controllers", 5)
+        local fcMod = tryWait(controllers, "FighterController", 5)
+        local scMod = tryWait(controllers, "SpectateController", 5)
+        if not fcMod or not scMod then error("Controllers not found") end
+
+        local util = require(utilMod)
+        local enumLib = require(enumMod)
+        local fighterCtrl = require(fcMod)
+        local spectateCtrl = require(scMod)
+        if type(util) ~= "table" or type(enumLib) ~= "table" then error("bad modules") end
+
+        Remote.repS = repS
+        Remote.util = util
+        Remote.enum = enumLib
+        Remote.fighterCtrl = fighterCtrl
+        Remote.spectateCtrl = spectateCtrl
+        Remote.ready = true
+    end)
+    return ok and Remote.ready
+end
+
+local REMOTE_SLOTS = { Primary = 1, Secondary = 2, Melee = 3 }
+
+local function remoteSlotNumber()
+    local slot = CFG.RemoteRageSlots and CFG.RemoteRageSlots[1] or "Melee"
+    return REMOTE_SLOTS[slot] or 3
+end
+
+local function remoteEquip()
+    local fc = Remote.fighterCtrl
+    if not fc or not fc.LocalFighter then return end
+    pcall(function() fc.LocalFighter:EquipItem(remoteSlotNumber()) end)
+end
+
+local function isRemoteEnemy(player)
+    if not player or player == LP then return false end
+    if CFG.Ignore[player.UserId] ~= nil then return false end
+
+    local sc = Remote.spectateCtrl
+    if sc then
+        local ok, result = pcall(function()
+            local duel = sc.CurrentDuelSubject
+            if not duel then return nil end
+            local localDueler = duel:GetDueler(LP)
+            local localTeam = localDueler and localDueler:Get("TeamID") or nil
+            if localTeam and duel.Duelers then
+                for _, dueler in pairs(duel.Duelers) do
+                    if dueler.Player == player then
+                        return dueler:Get("TeamID") ~= localTeam
+                    end
+                end
+            end
+            return nil
+        end)
+        if ok and result ~= nil then return result end
+    end
+
+    if CFG.TeamCheck then
+        local pTeam = player:GetAttribute("TeamID")
+        local lTeam = LP:GetAttribute("TeamID")
+        if pTeam and lTeam then return pTeam ~= lTeam end
+        local my, their = LP.Team, player.Team
+        if my and their and my == their then return false end
+    end
+    return true
+end
+
+local function remoteGetClosestTarget()
+    local char = LP.Character
+    if not char then return nil end
+    local myRoot = char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return nil end
+
+    local closestPlayer, closestRoot, closestHead = nil, nil, nil
+    local closestDist = CFG.RemoteRageRange
+    for _, player in ipairs(Players:GetPlayers()) do
+        if isRemoteEnemy(player) then
+            local pChar = player.Character
+            if pChar then
+                local pRoot = pChar:FindFirstChild("HumanoidRootPart")
+                local pHead = pChar:FindFirstChild("Head")
+                local pHum = pChar:FindFirstChildWhichIsA("Humanoid")
+                if pRoot and pHead and pHum and pHum.Health > 0 then
+                    local dist = (myRoot.Position - pRoot.Position).Magnitude
+                    if dist < closestDist then
+                        closestDist = dist
+                        closestPlayer = player
+                        closestRoot = pRoot
+                        closestHead = pHead
+                    end
+                end
+            end
+        end
+    end
+    return closestPlayer, closestRoot, closestHead
+end
+
+local function remoteHasKnifeViewModel(targetPlayer)
+    if not targetPlayer then return false end
+    local viewModels = workspace:FindFirstChild("ViewModels")
+    if not viewModels then return false end
+    local targetName = targetPlayer.Name
+    for _, model in ipairs(viewModels:GetChildren()) do
+        if model:IsA("Model")
+            and string.find(model.Name, targetName, 1, true)
+            and string.find(model.Name, "Knife", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function remoteUpdateDeflection()
+    local fc = Remote.fighterCtrl
+    if not fc or not fc.Objects then return end
+    pcall(function()
+        for _, fighterObj in pairs(fc.Objects) do
+            local player = fighterObj.Player
+            if player then
+                if not fighterObj.Entity or not fighterObj.Entity:IsAlive() or fighterObj:Get("IsSpectating") then
+                    Remote.deflecting[player] = false
+                else
+                    local equipped = fighterObj.EquippedItem
+                    local isKatana = equipped and equipped.ViewModel and equipped.ViewModel.Name == "Katana"
+                    local isDeflecting = false
+                    if isKatana then
+                        local cd = equipped._attack_cooldown
+                        isDeflecting = (cd and cd > tick()) or false
+                    end
+                    Remote.deflecting[player] = isDeflecting
+                end
+            end
+        end
+    end)
+end
+
+local function remoteGetUseItem()
+    local repS = Remote.repS
+    if not repS then return nil end
+    local remotes = repS:FindFirstChild("Remotes")
+    local replication = remotes and remotes:FindFirstChild("Replication")
+    local fighter = replication and replication:FindFirstChild("Fighter")
+    return fighter and fighter:FindFirstChild("UseItem")
+end
+
+local function remoteStep()
+    if not CFG.RemoteRage then return end
+    if not Remote.ready then return end
+
+    remoteUpdateDeflection()
+
+    local targetPlayer, targetRoot, targetHead = remoteGetClosestTarget()
+    local desyncCF = nil
+    if targetRoot and targetHead then
+        local desyncPos
+        if remoteHasKnifeViewModel(targetPlayer) then
+            desyncPos = (targetRoot.CFrame * CFrame.new(0, 6, 0)).Position
+        else
+            desyncPos = (targetRoot.CFrame * CFrame.new(0, 1, 2)).Position
+        end
+        desyncCF = CFrame.lookAt(desyncPos, targetHead.Position)
+    end
+
+    local myChar = LP.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+
+    if desyncCF and myRoot then
+        local oldCF = myRoot.CFrame
+        local oldVel = myRoot.Velocity
+        local oldRotVel = myRoot.RotVelocity
+        myRoot.CFrame = desyncCF
+        RunService:BindToRenderStep("RivalsCheatRemoteRestore", 101, function()
+            if myRoot then
+                myRoot.CFrame = oldCF
+                myRoot.Velocity = oldVel
+                myRoot.RotVelocity = oldRotVel
+            end
+            RunService:UnbindFromRenderStep("RivalsCheatRemoteRestore")
+        end)
+    end
+
+    if not targetPlayer or not targetHead or not targetRoot then return end
+    if Remote.deflecting[targetPlayer] then return end
+    if not myRoot then return end
+
+    local fc = Remote.fighterCtrl
+    if not fc or not fc.LocalFighter then return end
+    local item = fc.LocalFighter.EquippedItem
+    if not item then return end
+
+    local now = tick()
+    if now - Remote.lastFire < CFG.RemoteRageFireRate then return end
+    Remote.lastFire = now
+
+    local originPos = desyncCF and desyncCF.Position or targetRoot.Position
+    local targetPos = targetHead.Position
+    local aimCF = CFrame.lookAt(originPos, targetPos)
+    local targetCF = targetHead.CFrame
+    local randomOffset = Vector3.new(
+        (math.random() - 0.5) * 0.1,
+        (math.random() - 0.5) * 0.1,
+        (math.random() - 0.5) * 0.1
+    )
+    local aimedPos = targetPos + randomOffset
+    local objSpaceHeadOffset = targetHead.CFrame:ToObjectSpace(CFrame.new(aimedPos))
+    local cameradata = {}
+    cameradata[utf8.char(1)] = {
+        [utf8.char(0)] = Remote.util:EncodeCFrame(aimCF),
+        [utf8.char(1)] = Remote.util:EncodeCFrame(targetCF),
+        [utf8.char(2)] = targetHead,
+        [utf8.char(3)] = Remote.util:EncodeCFrame(objSpaceHeadOffset),
+    }
+
+    local useItem = remoteGetUseItem()
+    if useItem then
+        pcall(function()
+            useItem:FireServer(item:Get("ObjectID"), Remote.enum:ToEnum("StartShooting"), cameradata, nil)
+        end)
+    end
+end
+
+RunService.Heartbeat:Connect(remoteStep)
+
+Players.PlayerRemoving:Connect(function(plr)
+    Remote.deflecting[plr] = nil
+end)
+
 -- ===== GUI =====
 local IS_TOUCH = UIS.TouchEnabled
 
@@ -625,7 +910,7 @@ toggleCorner.Parent = toggleBtn
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(248, 694)
+panel.Size = UDim2.fromOffset(248, 780)
 panel.AnchorPoint = Vector2.new(1, 0)
 panel.Position = UDim2.new(1, -10, 0, 58)
 panel.BackgroundColor3 = COL_BG
@@ -640,7 +925,7 @@ panelCorner.Parent = panel
 local title = Instance.new("TextLabel")
 title.BackgroundTransparency = 1
 title.Position = UDim2.new(0, 12, 0, 8)
-title.Size = UDim2.new(1, -24, 0, 18)
+title.Size = UDim2.new(1, -86, 0, 18)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 14
 title.TextXAlignment = Enum.TextXAlignment.Left
@@ -699,6 +984,7 @@ local function refreshGui()
     setRow("Backstab", CFG.RageBackstab)
     setRow("Rapid Fire", CFG.RapidFire)
     setRow("Fast Melee", CFG.FastMelee)
+    setRow("Remote Rage", CFG.RemoteRage)
 end
 
 makeRow(32, "Aimbot", function()
@@ -742,11 +1028,50 @@ makeRow(416, "Fast Melee", function()
     task.spawn(applyItemPatch)
     refreshGui()
 end)
+makeRow(464, "Remote Rage", function()
+    CFG.RemoteRage = not CFG.RemoteRage
+    if CFG.RemoteRage then
+        task.spawn(function()
+            if initRemoteRage() then remoteEquip() end
+        end)
+    end
+    refreshGui()
+end)
+
+-- ===== Weapon 1 スロット選択（Primary / Secondary / Melee をタップで切替） =====
+local SLOT_OPTIONS = { "Primary", "Secondary", "Melee" }
+
+local function refreshWeaponSlotRow()
+    local lbl = rowLabels["Weapon 1"]
+    if not lbl then return end
+    local cur = (CFG.RemoteRageSlots and CFG.RemoteRageSlots[1]) or "Melee"
+    lbl.Text = "Weapon 1: " .. cur
+    lbl.TextColor3 = COL_TEXT
+end
+
+makeRow(512, "Weapon 1", function()
+    local cur = (CFG.RemoteRageSlots and CFG.RemoteRageSlots[1]) or "Melee"
+    local idx = 1
+    for i, name in ipairs(SLOT_OPTIONS) do
+        if name == cur then
+            idx = i
+            break
+        end
+    end
+    local nextName = SLOT_OPTIONS[(idx % #SLOT_OPTIONS) + 1]
+    CFG.RemoteRageSlots[1] = nextName
+    refreshWeaponSlotRow()
+    if CFG.RemoteRage and Remote.ready then
+        task.spawn(remoteEquip)
+    end
+end)
+
+refreshWeaponSlotRow()
 
 -- ===== ターゲット除外リストUI =====
 local ignoreHeader = Instance.new("TextLabel")
 ignoreHeader.BackgroundTransparency = 1
-ignoreHeader.Position = UDim2.new(0, 12, 0, 464)
+ignoreHeader.Position = UDim2.new(0, 12, 0, 560)
 ignoreHeader.Size = UDim2.new(1, -24, 0, 16)
 ignoreHeader.Font = Enum.Font.GothamBold
 ignoreHeader.TextSize = 12
@@ -757,8 +1082,8 @@ ignoreHeader.Parent = panel
 
 local ignoreList = Instance.new("ScrollingFrame")
 ignoreList.Name = "IgnoreList"
-ignoreList.Position = UDim2.new(0, 10, 0, 482)
-ignoreList.Size = UDim2.new(1, -20, 0, 120)
+ignoreList.Position = UDim2.new(0, 10, 0, 578)
+ignoreList.Size = UDim2.new(1, -20, 0, 110)
 ignoreList.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
 ignoreList.BackgroundTransparency = 0.2
 ignoreList.BorderSizePixel = 0
@@ -779,7 +1104,7 @@ ignoreLayout.Parent = ignoreList
 
 local ignoreSummary = Instance.new("TextLabel")
 ignoreSummary.BackgroundTransparency = 1
-ignoreSummary.Position = UDim2.new(0, 12, 0, 608)
+ignoreSummary.Position = UDim2.new(0, 12, 0, 694)
 ignoreSummary.Size = UDim2.new(1, -24, 0, 30)
 ignoreSummary.Font = Enum.Font.Gotham
 ignoreSummary.TextSize = 10
@@ -792,7 +1117,7 @@ ignoreSummary.Parent = panel
 
 local hint = Instance.new("TextLabel")
 hint.BackgroundTransparency = 1
-hint.Position = UDim2.new(0, 12, 0, 642)
+hint.Position = UDim2.new(0, 12, 0, 728)
 hint.Size = UDim2.new(1, -24, 0, 44)
 hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
@@ -801,11 +1126,257 @@ hint.TextYAlignment = Enum.TextYAlignment.Top
 hint.TextWrapped = true
 hint.TextColor3 = Color3.fromRGB(160, 160, 175)
 if IS_TOUCH then
-    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム / 下の名前をタップで除外 / Rapid Fire・Fast Meleeはパネルから"
+    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム / 下の名前をタップで除外 / 設定で数値変更・Weapon 1でスロット切替"
 else
-    hint.Text = "E:aim RShift:aim F2:ESP F3:rage F5:back F6:rapid F7:melee H:hide F4:UI"
+    hint.Text = "E:aim RShift:aim F2:ESP F3:rage F5:back F6:rapid F7:melee F8:remote H:hide F4:UI"
 end
 hint.Parent = panel
+
+-- ===== 設定パネル（数値項目をタップで編集） =====
+local function fmtNum(v)
+    if v == math.huge then return "inf" end
+    if v == -math.huge then return "-inf" end
+    if type(v) ~= "number" then return tostring(v) end
+    if v == math.floor(v) then return tostring(v) end
+    return string.format("%g", v)
+end
+
+local function parseNum(s)
+    s = string.gsub(s or "", "%s", "")
+    s = string.lower(s)
+    if s == "inf" or s == "∞" or s == "+inf" then return math.huge end
+    if s == "-inf" or s == "-∞" then return -math.huge end
+    return tonumber(s)
+end
+
+local editFields = {}
+
+local function refreshEditFields()
+    for _, f in ipairs(editFields) do
+        f.box.Text = f.format(f.get())
+    end
+end
+
+local settingsBtn = Instance.new("TextButton")
+settingsBtn.Name = "SettingsBtn"
+settingsBtn.Size = UDim2.fromOffset(64, 22)
+settingsBtn.AnchorPoint = Vector2.new(1, 0)
+settingsBtn.Position = UDim2.new(1, -10, 0, 6)
+settingsBtn.BackgroundColor3 = COL_ROW
+settingsBtn.BorderSizePixel = 0
+settingsBtn.AutoButtonColor = true
+settingsBtn.Text = "設定"
+settingsBtn.TextColor3 = COL_TEXT
+settingsBtn.TextSize = 12
+settingsBtn.Font = Enum.Font.GothamBold
+settingsBtn.Parent = panel
+
+local settingsBtnCorner = Instance.new("UICorner")
+settingsBtnCorner.CornerRadius = UDim.new(0, 6)
+settingsBtnCorner.Parent = settingsBtn
+
+local settingsPanel = Instance.new("Frame")
+settingsPanel.Name = "SettingsPanel"
+settingsPanel.Size = UDim2.fromOffset(248, 560)
+settingsPanel.AnchorPoint = Vector2.new(1, 0)
+settingsPanel.Position = UDim2.new(1, -10, 0, 58)
+settingsPanel.BackgroundColor3 = COL_BG
+settingsPanel.BackgroundTransparency = 0.1
+settingsPanel.BorderSizePixel = 0
+settingsPanel.Visible = false
+settingsPanel.Parent = gui
+
+local settingsCorner = Instance.new("UICorner")
+settingsCorner.CornerRadius = UDim.new(0, 10)
+settingsCorner.Parent = settingsPanel
+
+local settingsTitle = Instance.new("TextLabel")
+settingsTitle.BackgroundTransparency = 1
+settingsTitle.Position = UDim2.new(0, 12, 0, 8)
+settingsTitle.Size = UDim2.new(1, -90, 0, 20)
+settingsTitle.Font = Enum.Font.GothamBold
+settingsTitle.TextSize = 14
+settingsTitle.TextXAlignment = Enum.TextXAlignment.Left
+settingsTitle.TextColor3 = COL_TEXT
+settingsTitle.Text = "Settings（タップで編集）"
+settingsTitle.Parent = settingsPanel
+
+local closeSettingsBtn = Instance.new("TextButton")
+closeSettingsBtn.Name = "CloseSettingsBtn"
+closeSettingsBtn.Size = UDim2.fromOffset(64, 22)
+closeSettingsBtn.AnchorPoint = Vector2.new(1, 0)
+closeSettingsBtn.Position = UDim2.new(1, -10, 0, 6)
+closeSettingsBtn.BackgroundColor3 = COL_ROW
+closeSettingsBtn.BorderSizePixel = 0
+closeSettingsBtn.AutoButtonColor = true
+closeSettingsBtn.Text = "戻る"
+closeSettingsBtn.TextColor3 = COL_TEXT
+closeSettingsBtn.TextSize = 12
+closeSettingsBtn.Font = Enum.Font.GothamBold
+closeSettingsBtn.Parent = settingsPanel
+
+local closeSettingsCorner = Instance.new("UICorner")
+closeSettingsCorner.CornerRadius = UDim.new(0, 6)
+closeSettingsCorner.Parent = closeSettingsBtn
+
+local settingsList = Instance.new("ScrollingFrame")
+settingsList.Name = "SettingsList"
+settingsList.Position = UDim2.new(0, 8, 0, 34)
+settingsList.Size = UDim2.new(1, -16, 1, -42)
+settingsList.BackgroundTransparency = 1
+settingsList.BorderSizePixel = 0
+settingsList.ScrollBarThickness = 4
+settingsList.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 110)
+settingsList.CanvasSize = UDim2.new(0, 0, 0, 0)
+settingsList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+settingsList.Parent = settingsPanel
+
+local settingsLayout = Instance.new("UIListLayout")
+settingsLayout.Padding = UDim.new(0, 4)
+settingsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+settingsLayout.Parent = settingsList
+
+local function makeEditRow(order, labelText, getValue, setValue, clampFn)
+    local row = Instance.new("Frame")
+    row.Name = "Edit_" .. order
+    row.LayoutOrder = order
+    row.Size = UDim2.new(1, -8, 0, 36)
+    row.BackgroundColor3 = COL_ROW
+    row.BorderSizePixel = 0
+    row.Parent = settingsList
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Size = UDim2.new(1, -112, 1, 0)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = COL_TEXT
+    lbl.Text = labelText
+    lbl.Parent = row
+
+    local box = Instance.new("TextBox")
+    box.Name = "ValueBox"
+    box.AnchorPoint = Vector2.new(1, 0.5)
+    box.Position = UDim2.new(1, -8, 0.5, 0)
+    box.Size = UDim2.fromOffset(92, 24)
+    box.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+    box.BorderSizePixel = 0
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 12
+    box.TextColor3 = COL_ON
+    box.ClearTextOnFocus = false
+    box.Text = fmtNum(getValue())
+    box.Parent = row
+
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 5)
+    bc.Parent = box
+
+    box.FocusLost:Connect(function()
+        local v = parseNum(box.Text)
+        if v ~= nil then
+            if clampFn then v = clampFn(v) end
+            pcall(setValue, v)
+        end
+        box.Text = fmtNum(getValue())
+    end)
+
+    table.insert(editFields, { box = box, get = getValue, format = fmtNum })
+end
+
+local function makeVecEditRow(order, labelText, getVec, setVec)
+    local row = Instance.new("Frame")
+    row.Name = "Edit_" .. order
+    row.LayoutOrder = order
+    row.Size = UDim2.new(1, -8, 0, 36)
+    row.BackgroundColor3 = COL_ROW
+    row.BorderSizePixel = 0
+    row.Parent = settingsList
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Size = UDim2.new(1, -132, 1, 0)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = COL_TEXT
+    lbl.Text = labelText
+    lbl.Parent = row
+
+    local box = Instance.new("TextBox")
+    box.Name = "ValueBox"
+    box.AnchorPoint = Vector2.new(1, 0.5)
+    box.Position = UDim2.new(1, -8, 0.5, 0)
+    box.Size = UDim2.fromOffset(110, 24)
+    box.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+    box.BorderSizePixel = 0
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 11
+    box.TextColor3 = COL_ON
+    box.ClearTextOnFocus = false
+    box.Parent = row
+
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 5)
+    bc.Parent = box
+
+    local function fmtVec(v)
+        return string.format("%g, %g, %g", v.X, v.Y, v.Z)
+    end
+
+    box.Text = fmtVec(getVec())
+    box.FocusLost:Connect(function()
+        local x, y, z = string.match(box.Text or "", "^%s*([%-%+%d%.eE]+)%s*,%s*([%-%+%d%.eE]+)%s*,%s*([%-%+%d%.eE]+)%s*$")
+        local nx, ny, nz = tonumber(x), tonumber(y), tonumber(z)
+        if nx and ny and nz then
+            pcall(setVec, Vector3.new(nx, ny, nz))
+        end
+        box.Text = fmtVec(getVec())
+    end)
+
+    table.insert(editFields, { box = box, get = getVec, format = fmtVec })
+end
+
+makeEditRow(1, "Smooth (0.01-1)", function() return CFG.Smooth end, function(v) CFG.Smooth = v end,
+    function(v) return math.clamp(v, 0.01, 1) end)
+makeEditRow(2, "Aim FOV (px)", function() return CFG.FOV end, function(v) CFG.FOV = v end,
+    function(v) return math.max(v, 0) end)
+makeEditRow(3, "Aim Distance", function() return CFG.MaxDistance end, function(v) CFG.MaxDistance = v end,
+    function(v) return math.max(v, 1) end)
+makeEditRow(4, "Rage FOV (px)", function() return CFG.RageFOV end, function(v) CFG.RageFOV = v end,
+    function(v) return math.max(v, 0) end)
+makeEditRow(5, "Rage Distance", function() return CFG.RageMaxDistance end, function(v) CFG.RageMaxDistance = v end,
+    function(v) return math.max(v, 1) end)
+makeEditRow(6, "Orbit Radius", function() return CFG.RageOrbitRadius end, function(v) CFG.RageOrbitRadius = v end,
+    function(v) return math.max(v, 0.5) end)
+makeEditRow(7, "Orbit Speed (deg/s)", function() return CFG.RageOrbitSpeed end, function(v) CFG.RageOrbitSpeed = v end)
+makeEditRow(8, "Orbit Y Offset", function() return CFG.RageOrbitYOffset end, function(v) CFG.RageOrbitYOffset = v end)
+makeEditRow(9, "Backstab Dist", function() return CFG.RageBackstabDist end, function(v) CFG.RageBackstabDist = v end,
+    function(v) return math.max(v, 0.5) end)
+makeEditRow(10, "Backstab Y Offset", function() return CFG.RageBackstabYOffset end, function(v) CFG.RageBackstabYOffset = v end)
+makeEditRow(11, "Hide Radius", function() return CFG.HideRadius end, function(v) CFG.HideRadius = v end,
+    function(v) return math.max(v, 1) end)
+makeEditRow(12, "Hide Speed (deg/s)", function() return CFG.HideSpeed end, function(v) CFG.HideSpeed = v end)
+makeVecEditRow(13, "Hide Center (X,Y,Z)", function() return CFG.HideCenter end, function(v) CFG.HideCenter = v end)
+makeEditRow(14, "Rapid Fire Delay", function() return CFG.RapidFireDelay end, function(v) CFG.RapidFireDelay = v end,
+    function(v) return math.max(v, 0.001) end)
+makeEditRow(15, "Fast Melee Delay", function() return CFG.FastMeleeDelay end, function(v) CFG.FastMeleeDelay = v end,
+    function(v) return math.max(v, 0.001) end)
+makeEditRow(16, "Remote Fire Rate", function() return CFG.RemoteRageFireRate end, function(v) CFG.RemoteRageFireRate = v end,
+    function(v) return math.max(v, 0.0001) end)
+makeEditRow(17, "Remote Range", function() return CFG.RemoteRageRange end, function(v) CFG.RemoteRageRange = v end,
+    function(v) return math.max(v, 1) end)
 
 local ignoreRows = {}   -- [UserId] = { btn, lbl, name }
 
@@ -931,16 +1502,56 @@ task.spawn(function()
     end
 end)
 
+-- Remote Rage の初期化・装備同期（ONの間だけ）
+task.spawn(function()
+    local lastInit = 0
+    local lastEquip = 0
+    while gui.Parent do
+        if CFG.RemoteRage then
+            local now = os.clock()
+            if not Remote.ready and now - lastInit >= 2 then
+                lastInit = now
+                initRemoteRage()
+            end
+            if Remote.ready and now - lastEquip >= 1 then
+                lastEquip = now
+                remoteEquip()
+            end
+        end
+        task.wait(0.1)
+    end
+end)
+
 refreshGui()
 
 local function syncToggleText()
-    toggleBtn.Text = panel.Visible and "X" or "UI"
+    toggleBtn.Text = (panel.Visible or settingsPanel.Visible) and "X" or "UI"
 end
 
 toggleBtn.Activated:Connect(function()
-    panel.Visible = not panel.Visible
+    if panel.Visible or settingsPanel.Visible then
+        panel.Visible = false
+        settingsPanel.Visible = false
+    else
+        panel.Visible = true
+        settingsPanel.Visible = false
+    end
     syncToggleText()
 end)
+
+settingsBtn.Activated:Connect(function()
+    refreshEditFields()
+    panel.Visible = false
+    settingsPanel.Visible = true
+    syncToggleText()
+end)
+
+closeSettingsBtn.Activated:Connect(function()
+    settingsPanel.Visible = false
+    panel.Visible = true
+    syncToggleText()
+end)
+
 syncToggleText()
 
 if IS_TOUCH then
@@ -1007,8 +1618,22 @@ UIS.InputBegan:Connect(function(input, gp)
         CFG.FastMelee = not CFG.FastMelee
         task.spawn(applyItemPatch)
         refreshGui()
+    elseif k == CFG.ToggleRemoteKey then
+        CFG.RemoteRage = not CFG.RemoteRage
+        if CFG.RemoteRage then
+            task.spawn(function()
+                if initRemoteRage() then remoteEquip() end
+            end)
+        end
+        refreshGui()
     elseif k == Enum.KeyCode.F4 then
-        panel.Visible = not panel.Visible
+        if panel.Visible or settingsPanel.Visible then
+            panel.Visible = false
+            settingsPanel.Visible = false
+        else
+            panel.Visible = true
+            settingsPanel.Visible = false
+        end
         syncToggleText()
     end
 end)
