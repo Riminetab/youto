@@ -1,10 +1,11 @@
---[[ RIVALS (Roblox) チートスクリプト v3.5
-     機能 : ESP（壁越しハイライト）/ エイムアシスト /
-            レイジボット（相手の真下を中心に相手を見ながら高速周回）/
-            Backstabレイジ（相手の真後ろに常に位置取り）/
+--[[ RIVALS (Roblox) チートスクリプト v4.0
+     機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
+            レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
+            Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
             ハイド（マップ中心を円に高速旋回）/
-            ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）
-     変更 : 自動射撃を削除
+            ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）/
+            Rapid Fire（ガン連射）/ Fast Melee（近接高速振り）
+     変更 : ItemLibrary.Items を直接書き換える方式（rscripts版）を統合
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -14,16 +15,19 @@
          H           ハイド ON/OFF
          F4          UIパネル表示 / 非表示
          F5          Backstabレイジ ON/OFF
+         F6          Rapid Fire ON/OFF
+         F7          Fast Melee ON/OFF
        [スマホ]
          右上の UI ボタン … UIパネル表示 / 非表示
          パネル内の各項目をタップ → ON/OFF
          パネル下部のプレイヤー名をタップ → ターゲット除外のON/OFF
-         右側の AIM ボタン … 押している間エイムアシスト
+         右側の AIM ボタン … 押している間エイムアシスト（体も向く）
 ]]
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS        = game:GetService("UserInputService")
+local VIM        = game:GetService("VirtualInputManager")
 
 local LP = Players.LocalPlayer
 
@@ -37,6 +41,7 @@ local CFG = {
     ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
+    AimTurnBody      = true,                 -- エイム/レイジ中に体もターゲット方向へ向ける
     TeamCheck        = true,
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
@@ -65,6 +70,16 @@ local CFG = {
     HideRadius       = 100000,
     HideSpeed        = 99999,
     HideFaceTangent  = true,
+
+    -- Rapid Fire（ガン連射）
+    RapidFire        = false,
+    ToggleRapidKey   = Enum.KeyCode.F6,
+    RapidFireDelay   = 0.05,   -- 連打間隔(秒) 小さいほど速い
+
+    -- Fast Melee（近接高速振り）
+    FastMelee        = false,
+    ToggleMeleeKey   = Enum.KeyCode.F7,
+    FastMeleeDelay   = 0.05,   -- 連打間隔(秒) 小さいほど速い
 
     -- ESP
     ESP              = false,
@@ -201,12 +216,27 @@ local function resetRageOrbit()
     rageOrbitDir = 1
 end
 
+-- ===== 体の向きをヨー回転でターゲット方向へ =====
+local function turnBodyTo(dir)
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local flat = Vector3.new(dir.X, 0, dir.Z)
+    if flat.Magnitude < 0.001 then return end
+    root.CFrame = CFrame.lookAt(root.Position, root.Position + flat.Unit)
+end
+
 -- ===== エイム + レイジボット（カメラ更新の直後に実行） =====
 local aimHeld = false   -- スマホのAIMボタン押下中フラグ
 
 RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
     local cam = workspace.CurrentCamera
     if not cam then return end
+
+    local aimed = false
 
     -- レイジボット：ターゲットをロックして即スナップ
     local rageTarget = nil
@@ -226,6 +256,7 @@ RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value +
             if (rageTarget.Position - camPos).Magnitude > 0.001 then
                 cam.CFrame = CFrame.lookAt(camPos, rageTarget.Position)
             end
+            aimed = true
         end
     else
         rageInfo = nil
@@ -238,7 +269,13 @@ RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value +
         if part then
             local alpha = 1 - (1 - math.clamp(CFG.Smooth, 0, 1)) ^ (dt * 60)
             cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, part.Position), alpha)
+            aimed = true
         end
+    end
+
+    -- カメラの向きに合わせて体も回す（水平方向のみ）※エイム/レイジ共通
+    if aimed and CFG.AimTurnBody then
+        turnBodyTo(cam.CFrame.LookVector)
     end
 end)
 
@@ -368,6 +405,189 @@ RunService:BindToRenderStep("RivalsCheatHide", Enum.RenderPriority.Character.Val
 
 RunService.Heartbeat:Connect(updateESP)
 
+-- ===== Rapid Fire / Fast Melee（RIVALS ItemLibrary パッチ：rscripts版を統合） =====
+-- RIVALS 本体（GameId 6035872082）の ReplicatedStorage.Modules.ItemLibrary.Items を直接書き換える。
+-- 銃：リコイル/スプレッド/精度を 0、クールダウンを 0.001 秒に（Sniper / Crossbow / Bow / RPG は除外）
+-- 近接：各種クールダウンを 0.001 秒に
+local RIVALS_GAME_ID = 6035872082
+local GUN_EXCEPTIONS = {
+    Sniper   = true,
+    Crossbow = true,
+    Bow      = true,
+    RPG      = true,
+}
+local GUN_ZERO_PROPS = { "ShootSpread", "ShootAccuracy", "ShootRecoil" }
+local GUN_FAST_PROPS = { "ShootCooldown", "ShootBurstCooldown" }
+local MELEE_FAST_PROPS = {
+    "AttackCooldown", "SwingCooldown", "MeleeCooldown",
+    "Cooldown", "RecoveryTime", "ResetTime",
+}
+local FAST_VALUE = 0.001
+
+local rivalItems = nil       -- ItemLibrary.Items
+local itemOriginals = {}     -- [itemName][prop] = 元の値
+local itemPatchPrinted = false
+
+local function ensureRivalItems()
+    if rivalItems then return rivalItems end
+    if game.GameId ~= RIVALS_GAME_ID then return nil end
+    local ok, res = pcall(function()
+        local storage = game:GetService("ReplicatedStorage")
+        local modules = storage:FindFirstChild("Modules") or storage:WaitForChild("Modules", 5)
+        if not modules then return nil end
+        local lib = modules:FindFirstChild("ItemLibrary") or modules:WaitForChild("ItemLibrary", 5)
+        if not lib then return nil end
+        return require(lib)
+    end)
+    if ok and type(res) == "table" and type(res.Items) == "table" then
+        rivalItems = res.Items
+    end
+    return rivalItems
+end
+
+local function setItemProp(name, data, prop, value, active)
+    if active then
+        if data[prop] == nil then return end
+        local orig = itemOriginals[name]
+        if not orig then
+            orig = {}
+            itemOriginals[name] = orig
+        end
+        if orig[prop] == nil then orig[prop] = data[prop] end
+        data[prop] = value
+    else
+        local orig = itemOriginals[name]
+        if orig and orig[prop] ~= nil then
+            data[prop] = orig[prop]
+            orig[prop] = nil
+        end
+    end
+end
+
+local function applyItemPatch()
+    local useGun, useMelee = CFG.RapidFire, CFG.FastMelee
+    local items = rivalItems
+    if useGun or useMelee then
+        items = ensureRivalItems()
+        if not items then return end
+    end
+    if not items then return end
+
+    local touched = false
+    for name, data in pairs(items) do
+        if typeof(data) == "table" then
+            -- 銃（例外アイテムはそのまま）
+            local isGun = not GUN_EXCEPTIONS[name]
+            for _, prop in ipairs(GUN_ZERO_PROPS) do
+                setItemProp(name, data, prop, 0, useGun and isGun)
+            end
+            for _, prop in ipairs(GUN_FAST_PROPS) do
+                setItemProp(name, data, prop, FAST_VALUE, useGun and isGun)
+            end
+
+            -- 近接（全アイテムの近接系プロパティ）
+            for _, prop in ipairs(MELEE_FAST_PROPS) do
+                setItemProp(name, data, prop, FAST_VALUE, useMelee)
+            end
+
+            local orig = itemOriginals[name]
+            if orig and next(orig) ~= nil then touched = true end
+        end
+    end
+
+    if touched and not itemPatchPrinted then
+        itemPatchPrinted = true
+        print("RIVALS ItemLibrary patched (Rapid Fire / Fast Melee)")
+    end
+end
+
+-- ===== Rapid Fire / Fast Melee の連打トリガー =====
+-- パッチで短縮されたクールダウンを素早く撃ち切るためのクリック送信
+local MELEE_KEYWORDS = {
+    "bat", "knife", "sword", "scythe", "hammer", "axe", "karambit", "fist",
+    "punch", "dagger", "blade", "wrench", "pan", "spear", "katana", "mace",
+    "club", "crowbar", "shovel", "golf", "stick", "rapier", "cleaver",
+    "pickaxe", "candy", "slap", "branch", "frying",
+}
+
+local function getToolText(tool)
+    local t = string.lower(tool.Name)
+    local tip = tool:FindFirstChild("ToolTip")
+    if tip and tip:IsA("StringValue") then
+        t = t .. " " .. string.lower(tip.Value)
+    end
+    return t
+end
+
+local function hasGunMarker(tool)
+    local handle = tool:FindFirstChild("Handle")
+    if not handle then return false end
+    for _, d in ipairs(handle:GetChildren()) do
+        if d:IsA("Attachment") then
+            local n = string.lower(d.Name)
+            if string.find(n, "muzzle", 1, true)
+                or string.find(n, "barrel", 1, true)
+                or string.find(n, "firepoint", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function isMeleeTool(tool)
+    if hasGunMarker(tool) then return false end
+    local t = getToolText(tool)
+    for _, kw in ipairs(MELEE_KEYWORDS) do
+        if string.find(t, kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local nextActivate = 0
+
+local function sendMouseDown()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+    local ok = pcall(function()
+        VIM:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, true, game, 0)
+    end)
+    return ok
+end
+
+local function sendMouseUp()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+    pcall(function()
+        VIM:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, false, game, 0)
+    end)
+end
+
+RunService.Heartbeat:Connect(function()
+    if not CFG.RapidFire and not CFG.FastMelee then return end
+    local char = LP.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if not tool then return end
+
+    local melee = isMeleeTool(tool)
+    local enabled = (melee and CFG.FastMelee) or ((not melee) and CFG.RapidFire)
+    if not enabled then return end
+
+    local now = os.clock()
+    local interval = math.max(melee and CFG.FastMeleeDelay or CFG.RapidFireDelay, 0.01)
+    if now >= nextActivate then
+        nextActivate = now + interval
+        local clicked = sendMouseDown()
+        task.delay(0.02, sendMouseUp)
+        if not clicked then
+            -- VIMが使えない環境向けフォールバック
+            pcall(function() tool:Activate() end)
+        end
+    end
+end)
+
 -- ===== GUI =====
 local IS_TOUCH = UIS.TouchEnabled
 
@@ -405,7 +625,7 @@ toggleCorner.Parent = toggleBtn
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(248, 548)
+panel.Size = UDim2.fromOffset(248, 694)
 panel.AnchorPoint = Vector2.new(1, 0)
 panel.Position = UDim2.new(1, -10, 0, 58)
 panel.BackgroundColor3 = COL_BG
@@ -471,11 +691,14 @@ end
 
 local function refreshGui()
     setRow("Aimbot", CFG.Aimbot)
+    setRow("Aim Body", CFG.AimTurnBody)
     setRow("RageBot", CFG.RageBot)
     setRow("ESP", CFG.ESP)
     setRow("Hide Orbit", CFG.Hide)
     setRow("Rage Orbit", CFG.RageOrbit)
     setRow("Backstab", CFG.RageBackstab)
+    setRow("Rapid Fire", CFG.RapidFire)
+    setRow("Fast Melee", CFG.FastMelee)
 end
 
 makeRow(32, "Aimbot", function()
@@ -505,11 +728,25 @@ makeRow(272, "Backstab", function()
     if CFG.RageBackstab then resetRageOrbit() end
     refreshGui()
 end)
+makeRow(320, "Aim Body", function()
+    CFG.AimTurnBody = not CFG.AimTurnBody
+    refreshGui()
+end)
+makeRow(368, "Rapid Fire", function()
+    CFG.RapidFire = not CFG.RapidFire
+    task.spawn(applyItemPatch)
+    refreshGui()
+end)
+makeRow(416, "Fast Melee", function()
+    CFG.FastMelee = not CFG.FastMelee
+    task.spawn(applyItemPatch)
+    refreshGui()
+end)
 
 -- ===== ターゲット除外リストUI =====
 local ignoreHeader = Instance.new("TextLabel")
 ignoreHeader.BackgroundTransparency = 1
-ignoreHeader.Position = UDim2.new(0, 12, 0, 320)
+ignoreHeader.Position = UDim2.new(0, 12, 0, 464)
 ignoreHeader.Size = UDim2.new(1, -24, 0, 16)
 ignoreHeader.Font = Enum.Font.GothamBold
 ignoreHeader.TextSize = 12
@@ -520,8 +757,8 @@ ignoreHeader.Parent = panel
 
 local ignoreList = Instance.new("ScrollingFrame")
 ignoreList.Name = "IgnoreList"
-ignoreList.Position = UDim2.new(0, 10, 0, 338)
-ignoreList.Size = UDim2.new(1, -20, 0, 124)
+ignoreList.Position = UDim2.new(0, 10, 0, 482)
+ignoreList.Size = UDim2.new(1, -20, 0, 120)
 ignoreList.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
 ignoreList.BackgroundTransparency = 0.2
 ignoreList.BorderSizePixel = 0
@@ -542,7 +779,7 @@ ignoreLayout.Parent = ignoreList
 
 local ignoreSummary = Instance.new("TextLabel")
 ignoreSummary.BackgroundTransparency = 1
-ignoreSummary.Position = UDim2.new(0, 12, 0, 466)
+ignoreSummary.Position = UDim2.new(0, 12, 0, 608)
 ignoreSummary.Size = UDim2.new(1, -24, 0, 30)
 ignoreSummary.Font = Enum.Font.Gotham
 ignoreSummary.TextSize = 10
@@ -555,8 +792,8 @@ ignoreSummary.Parent = panel
 
 local hint = Instance.new("TextLabel")
 hint.BackgroundTransparency = 1
-hint.Position = UDim2.new(0, 12, 0, 502)
-hint.Size = UDim2.new(1, -24, 0, 40)
+hint.Position = UDim2.new(0, 12, 0, 642)
+hint.Size = UDim2.new(1, -24, 0, 44)
 hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Left
@@ -564,9 +801,9 @@ hint.TextYAlignment = Enum.TextYAlignment.Top
 hint.TextWrapped = true
 hint.TextColor3 = Color3.fromRGB(160, 160, 175)
 if IS_TOUCH then
-    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム / 下の名前をタップで除外"
+    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム / 下の名前をタップで除外 / Rapid Fire・Fast Meleeはパネルから"
 else
-    hint.Text = "E:aim  RShift:aim  F2:ESP  F3:rage  H:hide  F5:back  F4:UI"
+    hint.Text = "E:aim RShift:aim F2:ESP F3:rage F5:back F6:rapid F7:melee H:hide F4:UI"
 end
 hint.Parent = panel
 
@@ -686,6 +923,14 @@ task.spawn(function()
     end
 end)
 
+-- ItemLibrary パッチの同期（モジュール読み込みが遅れた場合の追従）
+task.spawn(function()
+    while gui.Parent do
+        applyItemPatch()
+        task.wait(1)
+    end
+end)
+
 refreshGui()
 
 local function syncToggleText()
@@ -753,6 +998,14 @@ UIS.InputBegan:Connect(function(input, gp)
     elseif k == CFG.ToggleHideKey then
         CFG.Hide = not CFG.Hide
         if CFG.Hide then resetOrbit() end
+        refreshGui()
+    elseif k == CFG.ToggleRapidKey then
+        CFG.RapidFire = not CFG.RapidFire
+        task.spawn(applyItemPatch)
+        refreshGui()
+    elseif k == CFG.ToggleMeleeKey then
+        CFG.FastMelee = not CFG.FastMelee
+        task.spawn(applyItemPatch)
         refreshGui()
     elseif k == Enum.KeyCode.F4 then
         panel.Visible = not panel.Visible
