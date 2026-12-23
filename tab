@@ -41,7 +41,7 @@ local CFG = {
     ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
-    AimTurnBody      = true,                 -- エイム/レイジ中に体もターゲット方向へ向ける
+    AimTurnBody      = false,                 -- エイム/レイジ中に体もターゲット方向へ向ける
     TeamCheck        = true,
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
