@@ -1,4 +1,4 @@
---[[ RIVALS (Roblox) チートスクリプト v4.7
+--[[ RIVALS (Roblox) チートスクリプト v4.8
      機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
             レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
             Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
@@ -9,8 +9,9 @@
             Infinite Double Jump（二段ジャンプ無限化）/
             All Unlock（コスメティック全解放）/
             タブ式UI（Combat / Rage / Misc / ESP / Character / Keybind）/
-            パネル長押しドラッグ移動
-     変更 : Miscタブ新設 / All Unlock 追加 / Rapid Fire・Fast Melee を Misc へ移動
+            パネル長押しドラッグ移動 /
+            Config 保存・読み込み（自動保存 / 自動読込）
+     変更 : 設定の保存・読み込みを追加（Cryptic Hub/Rivals Config.json）/ MiscにCONFIGセクション追加
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -32,6 +33,7 @@
          各項目をタップ → ON/OFF、Weapon 1 → Primary / Secondary / Melee 切替
          数値欄をタップ → 入力して確定（inf で無限）
          Keybind タブ → キー名を入力して変更
+         Misc タブ → Save Config / Load Config
          右側の AIM ボタン … 押している間エイムアシスト（体も向く）
 ]]
 
@@ -43,6 +45,8 @@ local VIM        = game:GetService("VirtualInputManager")
 local LP = Players.LocalPlayer
 
 local RIVALS_GAME_ID = 6035872082
+local CONFIG_FOLDER  = "Cryptic Hub"
+local CONFIG_FILE    = CONFIG_FOLDER .. "/Rivals Config.json"
 
 local CFG = {
     -- ターゲット除外リスト [UserId] = プレイヤー名
@@ -98,7 +102,7 @@ local CFG = {
     RemoteRage          = false,
     ToggleRemoteKey     = Enum.KeyCode.F8,
     RemoteRageFireRate  = 0.0005,      -- 送信間隔(秒)
-    RemoteRageRange     = 1000000000,         -- ターゲット捕捉距離(studs)
+    RemoteRageRange     = 500,         -- ターゲット捕捉距離(studs)
     RemoteRageSlots     = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- Infinite Double Jump（アイテムの MaxDoubleJumps を書き換えて二段ジャンプ無限化）
@@ -1531,6 +1535,22 @@ local COL_OFF  = Color3.fromRGB(150, 150, 160)
 local COL_ROW  = Color3.fromRGB(30, 30, 38)
 local COL_ACTIVE = Color3.fromRGB(56, 56, 78)
 
+-- ===== Config 自動保存の状態（本体は下部で定義） =====
+local configReady = false
+local configDirty = false
+local saveConfig, loadConfig
+
+local function markConfigDirty()
+    if not configReady or configDirty then return end
+    configDirty = true
+    task.delay(0.6, function()
+        configDirty = false
+        if configReady and saveConfig then
+            saveConfig(true)
+        end
+    end)
+end
+
 local toggleBtn = Instance.new("TextButton")
 toggleBtn.Name = "ToggleUIBtn"
 toggleBtn.Size = UDim2.fromOffset(44, 44)
@@ -1752,6 +1772,8 @@ end
 
 -- ===== 行を作るヘルパー =====
 local rowLabels = {}
+local editBoxes = {}
+local keyBoxes = {}
 
 local function newCounter()
     local n = 0
@@ -1876,9 +1898,12 @@ local function makeEditRow(page, order, labelText, getValue, setValue, clampFn)
         if v ~= nil then
             if clampFn then v = clampFn(v) end
             pcall(setValue, v)
+            markConfigDirty()
         end
         box.Text = fmtNum(getValue())
     end)
+
+    table.insert(editBoxes, { box = box, get = getValue, format = fmtNum })
 end
 
 local function makeVecEditRow(page, order, labelText, getVec, setVec)
@@ -1932,9 +1957,12 @@ local function makeVecEditRow(page, order, labelText, getVec, setVec)
         local nx, ny, nz = tonumber(x), tonumber(y), tonumber(z)
         if nx and ny and nz then
             pcall(setVec, Vector3.new(nx, ny, nz))
+            markConfigDirty()
         end
         box.Text = fmtVec(getVec())
     end)
+
+    table.insert(editBoxes, { box = box, get = getVec, format = fmtVec })
 end
 
 local function parseKeyCode(text)
@@ -1996,10 +2024,13 @@ local function makeKeyRow(page, order, labelText, getKey, setKey)
         if kc then
             setKey(kc)
             box.Text = kc.Name
+            markConfigDirty()
         else
             box.Text = getKey().Name
         end
     end)
+
+    table.insert(keyBoxes, { box = box, get = getKey })
 end
 
 -- ===== 共通リフレッシュ =====
@@ -2017,6 +2048,7 @@ local function refreshGui()
     setRow("Inf Double Jump", CFG.InfDoubleJump)
     setRow("Hide Orbit", CFG.Hide)
     setRow("Hide Face Tangent", CFG.HideFaceTangent)
+    markConfigDirty()
 end
 
 local function setInfiniteDoubleJump(on)
@@ -2160,6 +2192,7 @@ makeRow(ragePage, ro(), "Weapon 1", function()
     local nextName = SLOT_OPTIONS[(idx % #SLOT_OPTIONS) + 1]
     CFG.RemoteRageSlots[1] = nextName
     refreshWeaponSlotRow()
+    markConfigDirty()
     if CFG.RemoteRage and Remote.ready then
         task.spawn(remoteEquip)
     end
@@ -2176,7 +2209,7 @@ makeEditRow(ragePage, ro(), "Remote Range",
     function(v) CFG.RemoteRageRange = v end,
     function(v) return math.max(v, 1) end)
 
--- ===== Misc ページ（All Unlock / Rapid Fire / Fast Melee） =====
+-- ===== Misc ページ（All Unlock / Rapid Fire / Fast Melee / Config） =====
 local miscPage = pages["Misc"]
 local mo = newCounter()
 
@@ -2204,6 +2237,41 @@ makeEditRow(miscPage, mo(), "Fast Melee Delay",
     function() return CFG.FastMeleeDelay end,
     function(v) CFG.FastMeleeDelay = v end,
     function(v) return math.max(v, 0.001) end)
+
+makeHeader(miscPage, mo(), "CONFIG（変更時は自動保存）")
+makeRow(miscPage, mo(), "Save Config", function()
+    saveConfig(false)
+end)
+do
+    local lbl = rowLabels["Save Config"]
+    if lbl then
+        lbl.Text = "Save Config  [保存]"
+        lbl.TextColor3 = COL_TEXT
+    end
+end
+makeRow(miscPage, mo(), "Load Config", function()
+    loadConfig(false)
+end)
+do
+    local lbl = rowLabels["Load Config"]
+    if lbl then
+        lbl.Text = "Load Config  [読込]"
+        lbl.TextColor3 = COL_TEXT
+    end
+end
+
+local configPathLabel = Instance.new("TextLabel")
+configPathLabel.BackgroundTransparency = 1
+configPathLabel.LayoutOrder = mo()
+configPathLabel.Size = UDim2.new(1, -8, 0, 26)
+configPathLabel.Font = Enum.Font.Gotham
+configPathLabel.TextSize = 10
+configPathLabel.TextXAlignment = Enum.TextXAlignment.Left
+configPathLabel.TextYAlignment = Enum.TextYAlignment.Top
+configPathLabel.TextWrapped = true
+configPathLabel.TextColor3 = COL_OFF
+configPathLabel.Text = "保存先: " .. CONFIG_FILE
+configPathLabel.Parent = miscPage
 
 -- ===== ESP ページ =====
 local espPage = pages["ESP"]
@@ -2397,6 +2465,7 @@ local function refreshIgnoreList()
                 end
                 refreshIgnoreRow(uid)
                 updateIgnoreSummary()
+                markConfigDirty()
             end)
         end
         row.name = plr.Name
@@ -2423,6 +2492,281 @@ Players.PlayerRemoving:Connect(function(plr)
     CFG.Ignore[plr.UserId] = nil
     task.defer(refreshIgnoreList)
 end)
+
+-- ===== Config 保存 / 読み込み（Cryptic Hub/Rivals Config.json） =====
+local function numForSave(v)
+    if v == math.huge then return "inf" end
+    if v == -math.huge then return "-inf" end
+    return v
+end
+
+local function numFromSave(v, fallback)
+    if v == "inf" then return math.huge end
+    if v == "-inf" then return -math.huge end
+    if type(v) == "number" then return v end
+    return fallback
+end
+
+local function decodeKey(text)
+    local name = string.gsub(text or "", "%s", "")
+    if name == "" then return nil end
+    return parseKeyCode(name)
+end
+
+local function collectConfig()
+    local ignore = {}
+    for uid, name in pairs(CFG.Ignore) do
+        if type(name) == "string" then
+            ignore[tostring(uid)] = name
+        end
+    end
+    return {
+        Version = 1,
+        Aimbot = CFG.Aimbot,
+        AimTurnBody = CFG.AimTurnBody,
+        Smooth = CFG.Smooth,
+        FOV = numForSave(CFG.FOV),
+        MaxDistance = numForSave(CFG.MaxDistance),
+        TeamCheck = CFG.TeamCheck,
+        RageBot = CFG.RageBot,
+        RageFOV = numForSave(CFG.RageFOV),
+        RageMaxDistance = numForSave(CFG.RageMaxDistance),
+        RageOrbit = CFG.RageOrbit,
+        RageOrbitRadius = CFG.RageOrbitRadius,
+        RageOrbitSpeed = CFG.RageOrbitSpeed,
+        RageOrbitYOffset = CFG.RageOrbitYOffset,
+        RageBackstab = CFG.RageBackstab,
+        RageBackstabDist = CFG.RageBackstabDist,
+        RageBackstabYOffset = CFG.RageBackstabYOffset,
+        Hide = CFG.Hide,
+        HideFaceTangent = CFG.HideFaceTangent,
+        HideRadius = CFG.HideRadius,
+        HideSpeed = CFG.HideSpeed,
+        HideCenter = { X = CFG.HideCenter.X, Y = CFG.HideCenter.Y, Z = CFG.HideCenter.Z },
+        RapidFire = CFG.RapidFire,
+        RapidFireDelay = CFG.RapidFireDelay,
+        FastMelee = CFG.FastMelee,
+        FastMeleeDelay = CFG.FastMeleeDelay,
+        RemoteRage = CFG.RemoteRage,
+        RemoteRageFireRate = CFG.RemoteRageFireRate,
+        RemoteRageRange = CFG.RemoteRageRange,
+        RemoteRageSlots = { CFG.RemoteRageSlots[1] },
+        InfDoubleJump = CFG.InfDoubleJump,
+        MaxDoubleJumps = CFG.MaxDoubleJumps,
+        AllUnlock = CFG.AllUnlock,
+        ESP = CFG.ESP,
+        FillTransparency = CFG.FillTransparency,
+        Fill = {
+            R = math.floor(CFG.Fill.R * 255 + 0.5),
+            G = math.floor(CFG.Fill.G * 255 + 0.5),
+            B = math.floor(CFG.Fill.B * 255 + 0.5),
+        },
+        Keybinds = {
+            AimKey = CFG.AimKey.Name,
+            ToggleAimKey = CFG.ToggleAimKey.Name,
+            ToggleEspKey = CFG.ToggleEspKey.Name,
+            ToggleRageKey = CFG.ToggleRageKey.Name,
+            ToggleBackstabKey = CFG.ToggleBackstabKey.Name,
+            ToggleRapidKey = CFG.ToggleRapidKey.Name,
+            ToggleMeleeKey = CFG.ToggleMeleeKey.Name,
+            ToggleRemoteKey = CFG.ToggleRemoteKey.Name,
+            ToggleDoubleJumpKey = CFG.ToggleDoubleJumpKey.Name,
+            ToggleAllUnlockKey = CFG.ToggleAllUnlockKey.Name,
+            ToggleHideKey = CFG.ToggleHideKey.Name,
+        },
+        Ignore = ignore,
+    }
+end
+
+saveConfig = function(silent)
+    local ok, err = pcall(function()
+        if type(writefile) ~= "function" then error("writefile not supported") end
+        if type(makefolder) == "function" and type(isfolder) == "function"
+            and not isfolder(CONFIG_FOLDER) then
+            makefolder(CONFIG_FOLDER)
+        end
+        local http = game:GetService("HttpService")
+        writefile(CONFIG_FILE, http:JSONEncode(collectConfig()))
+    end)
+    if not silent then
+        if ok then
+            print("RIVALS config saved: " .. CONFIG_FILE)
+        else
+            print("RIVALS config save failed: " .. tostring(err))
+        end
+    end
+    return ok
+end
+
+local function applyConfig(data)
+    if type(data) ~= "table" then return false end
+
+    local function readBool(key, current)
+        if type(data[key]) == "boolean" then return data[key] end
+        return current
+    end
+    local function readNum(key, current)
+        return numFromSave(data[key], current)
+    end
+
+    CFG.Aimbot = readBool("Aimbot", CFG.Aimbot)
+    CFG.AimTurnBody = readBool("AimTurnBody", CFG.AimTurnBody)
+    CFG.Smooth = readNum("Smooth", CFG.Smooth)
+    CFG.FOV = readNum("FOV", CFG.FOV)
+    CFG.MaxDistance = readNum("MaxDistance", CFG.MaxDistance)
+    CFG.TeamCheck = readBool("TeamCheck", CFG.TeamCheck)
+
+    CFG.RageBot = readBool("RageBot", CFG.RageBot)
+    CFG.RageFOV = readNum("RageFOV", CFG.RageFOV)
+    CFG.RageMaxDistance = readNum("RageMaxDistance", CFG.RageMaxDistance)
+    CFG.RageOrbit = readBool("RageOrbit", CFG.RageOrbit)
+    CFG.RageOrbitRadius = readNum("RageOrbitRadius", CFG.RageOrbitRadius)
+    CFG.RageOrbitSpeed = readNum("RageOrbitSpeed", CFG.RageOrbitSpeed)
+    CFG.RageOrbitYOffset = readNum("RageOrbitYOffset", CFG.RageOrbitYOffset)
+    CFG.RageBackstab = readBool("RageBackstab", CFG.RageBackstab)
+    CFG.RageBackstabDist = readNum("RageBackstabDist", CFG.RageBackstabDist)
+    CFG.RageBackstabYOffset = readNum("RageBackstabYOffset", CFG.RageBackstabYOffset)
+
+    CFG.Hide = readBool("Hide", CFG.Hide)
+    CFG.HideFaceTangent = readBool("HideFaceTangent", CFG.HideFaceTangent)
+    CFG.HideRadius = readNum("HideRadius", CFG.HideRadius)
+    CFG.HideSpeed = readNum("HideSpeed", CFG.HideSpeed)
+    if type(data.HideCenter) == "table" then
+        local hc = data.HideCenter
+        local x = tonumber(hc.X)
+        local y = tonumber(hc.Y)
+        local z = tonumber(hc.Z)
+        if x and y and z then
+            CFG.HideCenter = Vector3.new(x, y, z)
+        end
+    end
+
+    CFG.RapidFire = readBool("RapidFire", CFG.RapidFire)
+    CFG.RapidFireDelay = readNum("RapidFireDelay", CFG.RapidFireDelay)
+    CFG.FastMelee = readBool("FastMelee", CFG.FastMelee)
+    CFG.FastMeleeDelay = readNum("FastMeleeDelay", CFG.FastMeleeDelay)
+
+    CFG.RemoteRage = readBool("RemoteRage", CFG.RemoteRage)
+    CFG.RemoteRageFireRate = readNum("RemoteRageFireRate", CFG.RemoteRageFireRate)
+    CFG.RemoteRageRange = readNum("RemoteRageRange", CFG.RemoteRageRange)
+    if type(data.RemoteRageSlots) == "table" and data.RemoteRageSlots[1] ~= nil then
+        local slot = data.RemoteRageSlots[1]
+        if slot == "Primary" or slot == "Secondary" or slot == "Melee" then
+            CFG.RemoteRageSlots[1] = slot
+        end
+    end
+
+    CFG.InfDoubleJump = readBool("InfDoubleJump", CFG.InfDoubleJump)
+    CFG.MaxDoubleJumps = math.floor(readNum("MaxDoubleJumps", CFG.MaxDoubleJumps))
+
+    CFG.AllUnlock = readBool("AllUnlock", CFG.AllUnlock)
+
+    CFG.ESP = readBool("ESP", CFG.ESP)
+    CFG.FillTransparency = readNum("FillTransparency", CFG.FillTransparency)
+    if type(data.Fill) == "table" then
+        local r = tonumber(data.Fill.R)
+        local g = tonumber(data.Fill.G)
+        local b = tonumber(data.Fill.B)
+        if r and g and b then
+            CFG.Fill = Color3.fromRGB(
+                math.clamp(math.floor(r + 0.5), 0, 255),
+                math.clamp(math.floor(g + 0.5), 0, 255),
+                math.clamp(math.floor(b + 0.5), 0, 255))
+        end
+    end
+
+    if type(data.Keybinds) == "table" then
+        local kb = data.Keybinds
+        local function applyKey(field, current)
+            local kc = decodeKey(kb[field])
+            if kc then return kc end
+            return current
+        end
+        CFG.AimKey = applyKey("AimKey", CFG.AimKey)
+        CFG.ToggleAimKey = applyKey("ToggleAimKey", CFG.ToggleAimKey)
+        CFG.ToggleEspKey = applyKey("ToggleEspKey", CFG.ToggleEspKey)
+        CFG.ToggleRageKey = applyKey("ToggleRageKey", CFG.ToggleRageKey)
+        CFG.ToggleBackstabKey = applyKey("ToggleBackstabKey", CFG.ToggleBackstabKey)
+        CFG.ToggleRapidKey = applyKey("ToggleRapidKey", CFG.ToggleRapidKey)
+        CFG.ToggleMeleeKey = applyKey("ToggleMeleeKey", CFG.ToggleMeleeKey)
+        CFG.ToggleRemoteKey = applyKey("ToggleRemoteKey", CFG.ToggleRemoteKey)
+        CFG.ToggleDoubleJumpKey = applyKey("ToggleDoubleJumpKey", CFG.ToggleDoubleJumpKey)
+        CFG.ToggleAllUnlockKey = applyKey("ToggleAllUnlockKey", CFG.ToggleAllUnlockKey)
+        CFG.ToggleHideKey = applyKey("ToggleHideKey", CFG.ToggleHideKey)
+    end
+
+    if type(data.Ignore) == "table" then
+        local newIgnore = {}
+        for uidStr, name in pairs(data.Ignore) do
+            local uid = tonumber(uidStr)
+            if uid and type(name) == "string" then
+                newIgnore[uid] = name
+            end
+        end
+        CFG.Ignore = newIgnore
+    end
+
+    return true
+end
+
+local function refreshConfigFields()
+    for _, f in ipairs(editBoxes) do
+        pcall(function() f.box.Text = f.format(f.get()) end)
+    end
+    for _, f in ipairs(keyBoxes) do
+        pcall(function() f.box.Text = f.get().Name end)
+    end
+    refreshWeaponSlotRow()
+    refreshGui()
+    refreshIgnoreList()
+end
+
+loadConfig = function(silent)
+    local ok, data = pcall(function()
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then
+            error("readfile not supported")
+        end
+        if not isfile(CONFIG_FILE) then return nil end
+        local http = game:GetService("HttpService")
+        return http:JSONDecode(readfile(CONFIG_FILE))
+    end)
+    if not ok then
+        if not silent then print("RIVALS config load failed: " .. tostring(data)) end
+        return false
+    end
+    if type(data) ~= "table" then
+        if not silent then print("RIVALS config not found: " .. CONFIG_FILE) end
+        return false
+    end
+    local applied = applyConfig(data)
+    if not applied then
+        if not silent then print("RIVALS config invalid") end
+        return false
+    end
+
+    refreshConfigFields()
+
+    -- 読み込んだ設定に合わせて各機能を再適用
+    if CFG.InfDoubleJump then
+        task.spawn(function() pcall(refreshInfiniteDoubleJumps) end)
+    else
+        disconnectDoubleJumpSignals()
+        restoreDoubleJumps()
+    end
+    task.spawn(applyItemPatch)
+    task.spawn(function() pcall(cosTick) end)
+    if CFG.RemoteRage then
+        task.spawn(function()
+            if initRemoteRage() then remoteEquip() end
+        end)
+    end
+
+    if not silent then print("RIVALS config loaded: " .. CONFIG_FILE) end
+    return true
+end
+
+-- 起動時に設定を自動読み込み
+loadConfig(true)
 
 -- 名前変更や取りこぼしに備えて1秒ごとに同期
 task.spawn(function()
@@ -2479,6 +2823,7 @@ task.spawn(function()
 end)
 
 refreshGui()
+configReady = true
 
 local function syncToggleText()
     toggleBtn.Text = panel.Visible and "X" or "UI"
