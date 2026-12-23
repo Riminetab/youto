@@ -110,7 +110,7 @@ local CFG = {
     -- Underground（今いる場所の真下へ移動）
     Underground          = false,
     ToggleUndergroundKey = Enum.KeyCode.U,
-    UndergroundDepth     = 10,     -- 今いる場所から真下に何stud下がるか
+    UndergroundDepth     = 7,     -- 今いる場所から真下に何stud下がるか
 
     -- Rapid Fire（ガン連射）
     RapidFire        = false,
