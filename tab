@@ -58,7 +58,7 @@ local CFG = {
     Hide             = false,
     ToggleHideKey    = Enum.KeyCode.H,
     HideCenter       = Vector3.new(0, 0, 0),
-    HideRadius       = 10000,
+    HideRadius       = 100000,
     HideSpeed        = 99999,
     HideFaceTangent  = true,
 
