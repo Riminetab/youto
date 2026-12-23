@@ -110,7 +110,7 @@ local CFG = {
     -- Underground（今いる場所の真下へ移動）
     Underground          = false,
     ToggleUndergroundKey = Enum.KeyCode.U,
-    UndergroundDepth     = 7,     -- 今いる場所から真下に何stud下がるか
+    UndergroundDepth     = 10,     -- 今いる場所から真下に何stud下がるか
 
     -- Rapid Fire（ガン連射）
     RapidFire        = false,
@@ -129,14 +129,14 @@ local CFG = {
     RemoteRageMoveInterval    = 0.01,        -- 移動(敵の位置/ボイド)の更新間隔(秒)
     RemoteRageVoidRange       = 100000000,   -- 敵がいないときのランダム座標の範囲(0〜1億)
     RemoteRagePlace           = "Overlap",   -- 移動先: "Overlap"=重なる / "Below"=真下 / "Behind"=後ろ / "Above"=真上
-    RemoteRageBelowOffset     = 3,           -- 真下: 敵の何stud下へ移動するか
-    RemoteRageAboveOffset     = 3,           -- 真上: 敵の何stud上へ移動するか
-    RemoteRageBehindOffset    = 2,           -- 後ろ: 敵の何stud後ろへ移動するか
-    RemoteRageSlots           = { primary" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
+    RemoteRageBelowOffset     = 5,           -- 真下: 敵の何stud下へ移動するか
+    RemoteRageAboveOffset     = 5,           -- 真上: 敵の何stud上へ移動するか
+    RemoteRageBehindOffset    = 4,           -- 後ろ: 敵の何stud後ろへ移動するか
+    RemoteRageSlots           = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- Void Hide（ONのとき、敵がいないときのボイド(ランダム座標)テレポートをしない）
     VoidHide                  = false,
-    ToggleVoidHideKey         = Enum.KeyCode.L,
+    ToggleVoidHideKey         = Enum.KeyCode.V,
 
     -- Infinite Double Jump（アイテムの MaxDoubleJumps を書き換えて二段ジャンプ無限化）
     InfDoubleJump       = false,
