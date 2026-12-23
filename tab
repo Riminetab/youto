@@ -1,9 +1,10 @@
---[[ RIVALS (Roblox) チートスクリプト v3.3
+--[[ RIVALS (Roblox) チートスクリプト v3.5
      機能 : ESP（壁越しハイライト）/ エイムアシスト /
-            レイジボット（相手の真下を中心に相手を見ながら高速周回＋自動射撃）/
-            Backstabレイジ（相手の真後ろに常に位置取り＋自動射撃）/
-            ハイド（マップ中心を円に高速旋回）
-     変更 : Backstabレイジ追加 / レイジ周回を高速・至近距離に / 検知範囲(FOV・距離)を無限に
+            レイジボット（相手の真下を中心に相手を見ながら高速周回）/
+            Backstabレイジ（相手の真後ろに常に位置取り）/
+            ハイド（マップ中心を円に高速旋回）/
+            ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）
+     変更 : 自動射撃を削除
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -16,17 +17,20 @@
        [スマホ]
          右上の UI ボタン … UIパネル表示 / 非表示
          パネル内の各項目をタップ → ON/OFF
+         パネル下部のプレイヤー名をタップ → ターゲット除外のON/OFF
          右側の AIM ボタン … 押している間エイムアシスト
 ]]
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS        = game:GetService("UserInputService")
-local VIM        = game:GetService("VirtualInputManager")
 
 local LP = Players.LocalPlayer
 
 local CFG = {
+    -- ターゲット除外リスト [UserId] = プレイヤー名
+    Ignore           = {},
+
     -- エイムアシスト（検知範囲は無限）
     Aimbot           = false,
     AimKey           = Enum.KeyCode.E,          -- 押している間だけ吸い付く (PC)
@@ -36,12 +40,12 @@ local CFG = {
     TeamCheck        = true,
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
-    -- レイジボット（自動射撃 / 検知範囲は無限）
+    -- レイジボット（検知範囲は無限）
     RageBot          = false,
     ToggleRageKey    = Enum.KeyCode.F3,
     RageFOV          = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     RageMaxDistance  = math.huge,               -- 捕捉距離 ※無限
-    
+
     -- レイジボット周回（相手の真下を中心に相手を見ながら回る）
     RageOrbit        = false,
     RageOrbitRadius  = 2,      -- 周回半径(studs) ※小さいほど相手に近い
@@ -87,7 +91,10 @@ pcall(function()
 end)
 
 local function isEnemy(plr)
+    if not plr then return false end
     if plr == LP then return false end
+    -- 除外リストに入っているプレイヤーはターゲットしない
+    if CFG.Ignore[plr.UserId] ~= nil then return false end
     if CFG.TeamCheck then
         local my, their = LP.Team, plr.Team
         if my and their and my == their then return false end
@@ -182,21 +189,6 @@ local function findTarget(cam, fov, maxDist)
     return info and info.head or nil
 end
 
--- ===== 射撃シミュレート =====
-local function sendClick(down)
-    local cam = workspace.CurrentCamera
-    local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
-    local ok = pcall(function()
-        VIM:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 0, down, game, 0)
-    end)
-    if not ok then
-        -- VIMが使えないエグゼキューター向けフォールバック（ツールを直接発火）
-        local char = LP.Character
-        local tool = char and char:FindFirstChildOfClass("Tool")
-        if tool and down then pcall(function() tool:Activate() end) end
-    end
-end
-
 -- ===== レイジボット状態 =====
 local rageInfo = nil          -- {plr, char, root, head} ロック中のターゲット
 local rageOrbitAngle = nil    -- 現在の周回角度(rad)
@@ -210,8 +202,6 @@ local function resetRageOrbit()
 end
 
 -- ===== エイム + レイジボット（カメラ更新の直後に実行） =====
-local fireDown = false
-local nextFire = 0
 local aimHeld = false   -- スマホのAIMボタン押下中フラグ
 
 RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
@@ -224,7 +214,8 @@ RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value +
         local locked = nil
         if rageInfo then
             local char, root, head = getBody(rageInfo.plr)
-            if char and root and head and (root.Position - cam.CFrame.Position).Magnitude <= CFG.RageMaxDistance then
+            if char and root and head and isEnemy(rageInfo.plr)
+                and (root.Position - cam.CFrame.Position).Magnitude <= CFG.RageMaxDistance then
                 locked = { plr = rageInfo.plr, char = char, root = root, head = head }
             end
         end
@@ -249,26 +240,6 @@ RunService:BindToRenderStep("RivalsCheatAim", Enum.RenderPriority.Camera.Value +
             cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, part.Position), alpha)
         end
     end
-
-    -- レイジボット：射撃
-    if CFG.RageBot and rageTarget then
-        if CFG.RageHoldFire then
-            if not fireDown then
-                fireDown = true
-                sendClick(true)
-            end
-        else
-            local now = os.clock()
-            if now >= nextFire then
-                nextFire = now + CFG.RageFireDelay
-                sendClick(true)
-                task.delay(0.03, function() sendClick(false) end)
-            end
-        end
-    elseif fireDown then
-        fireDown = false
-        sendClick(false)
-    end
 end)
 
 -- ===== レイジボット移動：Backstab（相手の真後ろ固定） / 周回（相手の真下を中心に高速で回る） =====
@@ -278,6 +249,7 @@ local function rageOrbitStep(dt)
     if not CFG.RageOrbit and not CFG.RageBackstab then return end
     local info = rageInfo
     if not info then return end
+    if not isEnemy(info.plr) then return end
 
     local char, root, head = getBody(info.plr)
     if not char or not root then return end
@@ -433,7 +405,7 @@ toggleCorner.Parent = toggleBtn
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(248, 368)
+panel.Size = UDim2.fromOffset(248, 548)
 panel.AnchorPoint = Vector2.new(1, 0)
 panel.Position = UDim2.new(1, -10, 0, 58)
 panel.BackgroundColor3 = COL_BG
@@ -534,10 +506,57 @@ makeRow(272, "Backstab", function()
     refreshGui()
 end)
 
+-- ===== ターゲット除外リストUI =====
+local ignoreHeader = Instance.new("TextLabel")
+ignoreHeader.BackgroundTransparency = 1
+ignoreHeader.Position = UDim2.new(0, 12, 0, 320)
+ignoreHeader.Size = UDim2.new(1, -24, 0, 16)
+ignoreHeader.Font = Enum.Font.GothamBold
+ignoreHeader.TextSize = 12
+ignoreHeader.TextXAlignment = Enum.TextXAlignment.Left
+ignoreHeader.TextColor3 = COL_TEXT
+ignoreHeader.Text = "ターゲット除外（タップで切替）"
+ignoreHeader.Parent = panel
+
+local ignoreList = Instance.new("ScrollingFrame")
+ignoreList.Name = "IgnoreList"
+ignoreList.Position = UDim2.new(0, 10, 0, 338)
+ignoreList.Size = UDim2.new(1, -20, 0, 124)
+ignoreList.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+ignoreList.BackgroundTransparency = 0.2
+ignoreList.BorderSizePixel = 0
+ignoreList.ScrollBarThickness = 4
+ignoreList.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 110)
+ignoreList.CanvasSize = UDim2.new(0, 0, 0, 0)
+ignoreList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ignoreList.Parent = panel
+
+local ignoreListCorner = Instance.new("UICorner")
+ignoreListCorner.CornerRadius = UDim.new(0, 8)
+ignoreListCorner.Parent = ignoreList
+
+local ignoreLayout = Instance.new("UIListLayout")
+ignoreLayout.Padding = UDim.new(0, 4)
+ignoreLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ignoreLayout.Parent = ignoreList
+
+local ignoreSummary = Instance.new("TextLabel")
+ignoreSummary.BackgroundTransparency = 1
+ignoreSummary.Position = UDim2.new(0, 12, 0, 466)
+ignoreSummary.Size = UDim2.new(1, -24, 0, 30)
+ignoreSummary.Font = Enum.Font.Gotham
+ignoreSummary.TextSize = 10
+ignoreSummary.TextXAlignment = Enum.TextXAlignment.Left
+ignoreSummary.TextYAlignment = Enum.TextYAlignment.Top
+ignoreSummary.TextWrapped = true
+ignoreSummary.TextColor3 = COL_OFF
+ignoreSummary.Text = "除外: なし"
+ignoreSummary.Parent = panel
+
 local hint = Instance.new("TextLabel")
 hint.BackgroundTransparency = 1
-hint.Position = UDim2.new(0, 12, 0, 320)
-hint.Size = UDim2.new(1, -24, 0, 36)
+hint.Position = UDim2.new(0, 12, 0, 502)
+hint.Size = UDim2.new(1, -24, 0, 40)
 hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextXAlignment = Enum.TextXAlignment.Left
@@ -545,11 +564,127 @@ hint.TextYAlignment = Enum.TextYAlignment.Top
 hint.TextWrapped = true
 hint.TextColor3 = Color3.fromRGB(160, 160, 175)
 if IS_TOUCH then
-    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム"
+    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム / 下の名前をタップで除外"
 else
     hint.Text = "E:aim  RShift:aim  F2:ESP  F3:rage  H:hide  F5:back  F4:UI"
 end
 hint.Parent = panel
+
+local ignoreRows = {}   -- [UserId] = { btn, lbl, name }
+
+local function updateIgnoreSummary()
+    local names = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if CFG.Ignore[plr.UserId] ~= nil then
+            table.insert(names, plr.Name)
+        end
+    end
+    table.sort(names)
+    if #names == 0 then
+        ignoreSummary.Text = "除外: なし（全員ターゲット）"
+        ignoreSummary.TextColor3 = COL_OFF
+    else
+        ignoreSummary.Text = "除外(" .. #names .. "): " .. table.concat(names, ", ")
+        ignoreSummary.TextColor3 = COL_ON
+    end
+end
+
+local function refreshIgnoreRow(uid)
+    local row = ignoreRows[uid]
+    if not row then return end
+    local on = CFG.Ignore[uid] ~= nil
+    row.lbl.Text = row.name .. "  " .. (on and "[除外]" or "[対象]")
+    row.lbl.TextColor3 = on and COL_ON or COL_OFF
+end
+
+local function refreshIgnoreList()
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            table.insert(list, plr)
+        end
+    end
+    table.sort(list, function(a, b)
+        return string.lower(a.Name) < string.lower(b.Name)
+    end)
+
+    local keep = {}
+    for i, plr in ipairs(list) do
+        keep[plr.UserId] = true
+        local row = ignoreRows[plr.UserId]
+        if not row then
+            local b = Instance.new("TextButton")
+            b.Name = "Ign_" .. plr.UserId
+            b.Size = UDim2.new(1, -8, 0, 28)
+            b.BackgroundColor3 = COL_ROW
+            b.BorderSizePixel = 0
+            b.AutoButtonColor = true
+            b.Text = ""
+            b.Parent = ignoreList
+
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 6)
+            c.Parent = b
+
+            local lbl = Instance.new("TextLabel")
+            lbl.BackgroundTransparency = 1
+            lbl.Position = UDim2.new(0, 10, 0, 0)
+            lbl.Size = UDim2.new(1, -20, 1, 0)
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 13
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextColor3 = COL_OFF
+            lbl.Active = false
+            lbl.Parent = b
+
+            row = { btn = b, lbl = lbl, name = plr.Name }
+            ignoreRows[plr.UserId] = row
+
+            local uid = plr.UserId
+            b.Activated:Connect(function()
+                if CFG.Ignore[uid] ~= nil then
+                    CFG.Ignore[uid] = nil
+                else
+                    local p = Players:GetPlayerByUserId(uid)
+                    if not p then return end
+                    CFG.Ignore[uid] = p.Name
+                end
+                refreshIgnoreRow(uid)
+                updateIgnoreSummary()
+            end)
+        end
+        row.name = plr.Name
+        row.btn.LayoutOrder = i
+        refreshIgnoreRow(plr.UserId)
+    end
+
+    for uid, row in pairs(ignoreRows) do
+        if not keep[uid] then
+            row.btn:Destroy()
+            ignoreRows[uid] = nil
+        end
+    end
+
+    updateIgnoreSummary()
+end
+
+refreshIgnoreList()
+
+Players.PlayerAdded:Connect(function()
+    task.defer(refreshIgnoreList)
+end)
+Players.PlayerRemoving:Connect(function(plr)
+    CFG.Ignore[plr.UserId] = nil
+    task.defer(refreshIgnoreList)
+end)
+
+-- 名前変更や取りこぼしに備えて1秒ごとに同期
+task.spawn(function()
+    while gui.Parent do
+        refreshIgnoreList()
+        task.wait(1)
+    end
+end)
 
 refreshGui()
 
