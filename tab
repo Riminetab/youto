@@ -28,7 +28,7 @@ local LP = Players.LocalPlayer
 
 local CFG = {
     -- エイムアシスト（検知範囲は無限）
-    Aimbot           = true,
+    Aimbot           = false,
     AimKey           = Enum.KeyCode.E,          -- 押している間だけ吸い付く (PC)
     ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
@@ -37,19 +37,19 @@ local CFG = {
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
     -- レイジボット（自動射撃 / 検知範囲は無限）
-    RageBot          = true,
+    RageBot          = false,
     ToggleRageKey    = Enum.KeyCode.F3,
     RageFOV          = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     RageMaxDistance  = math.huge,               -- 捕捉距離 ※無限
     
     -- レイジボット周回（相手の真下を中心に相手を見ながら回る）
-    RageOrbit        = true,
+    RageOrbit        = false,
     RageOrbitRadius  = 2,      -- 周回半径(studs) ※小さいほど相手に近い
     RageOrbitSpeed   = 99999,   -- 周回速度(度/秒) ※1080=1秒に3回転。マイナスで逆回転
     RageOrbitYOffset = -7,   -- 高さ補正(studs)。マイナスで相手の足元寄りを周回
 
     -- Backstabレイジ（相手の真後ろに常に位置取り。RageOrbitより優先）
-    RageBackstab        = true,
+    RageBackstab        = false,
     ToggleBackstabKey   = Enum.KeyCode.F5,
     RageBackstabDist    = 2,    -- 相手の背後に取る距離(studs)
     RageBackstabYOffset = 2,    -- 高さ補正(studs)
@@ -63,7 +63,7 @@ local CFG = {
     HideFaceTangent  = true,
 
     -- ESP
-    ESP              = true,
+    ESP              = false,
     ToggleEspKey     = Enum.KeyCode.F2,
     Fill             = Color3.fromRGB(255, 60, 60),
     FillTransparency = 0.35,
