@@ -1,9 +1,9 @@
---[[ RIVALS (Roblox) チートスクリプト v5.3
+--[[ RIVALS (Roblox) チートスクリプト v5.5
      機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
             レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
             Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
             ハイド（マップ中心を円に高速旋回）/
-            ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）/
+            自動味方判定（EnvironmentID / TeamID から味方・敵を自動判定）/
             Rapid Fire（ガン連射）/ Fast Melee（近接高速振り）/
             Remote Rage（RIVALS内部モジュール直叩きのリモート射撃：移動先を選択可）/
             Infinite Double Jump（二段ジャンプ無限化）/
@@ -14,8 +14,8 @@
             タブ式UI（Combat / Rage / Misc / ESP / Character / Keybind）/
             パネル長押しドラッグ移動 /
             Config 保存・読み込み（自動保存 / 自動読込）
-     変更 : Rage機能をONにしたらUndergroundを自動OFF /
-            Remote Rage の移動先を選択可能に（重なる / 真下 / 後ろ / 真上）
+     変更 : v5.4 で抜けていたスクリプト末尾（configReady = true・各同期ループ・UI接続・キー入力）を復元 /
+            Config の保存状態を Misc タブに表示
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -45,6 +45,7 @@
          Keybind タブ → キー名を入力して変更
          Misc タブ → Save Config / Load Config
          右側の AIM ボタン … 押している間エイムアシスト（体も向く）
+         Combat タブの AUTO TEAM … 味方・敵を自動判定して表示（タップ不要）
 ]]
 
 local Players    = game:GetService("Players")
@@ -59,9 +60,6 @@ local CONFIG_FOLDER  = "Cryptic Hub"
 local CONFIG_FILE    = CONFIG_FOLDER .. "/Rivals Config.json"
 
 local CFG = {
-    -- ターゲット除外リスト [UserId] = プレイヤー名
-    Ignore           = {},
-
     -- エイムアシスト（検知範囲は無限）
     Aimbot           = false,
     AimKey           = Enum.KeyCode.E,          -- 押している間だけ吸い付く (PC)
@@ -69,7 +67,6 @@ local CFG = {
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
     AimTurnBody      = false,                 -- エイム/レイジ中に体もターゲット方向へ向ける
-    TeamCheck        = true,
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
     -- レイジボット（検知範囲は無限）
@@ -130,8 +127,8 @@ local CFG = {
     RemoteRageVoidRange       = 100000000,   -- 敵がいないときのランダム座標の範囲(0〜1億)
     RemoteRagePlace           = "Overlap",   -- 移動先: "Overlap"=重なる / "Below"=真下 / "Behind"=後ろ / "Above"=真上
     RemoteRageBelowOffset     = 5,           -- 真下: 敵の何stud下へ移動するか
-    RemoteRageAboveOffset     = 5,           -- 真上: 敵の何stud上へ移動するか
-    RemoteRageBehindOffset    = 4,           -- 後ろ: 敵の何stud後ろへ移動するか
+    RemoteRageAboveOffset     = 3,           -- 真上: 敵の何stud上へ移動するか
+    RemoteRageBehindOffset    = 2,           -- 後ろ: 敵の何stud後ろへ移動するか
     RemoteRageSlots           = { "primary" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- Void Hide（ONのとき、敵がいないときのボイド(ランダム座標)テレポートをしない）
@@ -213,16 +210,107 @@ pcall(function()
     end
 end)
 
-local function isEnemy(plr)
-    if not plr then return false end
-    if plr == LP then return false end
-    -- 除外リストに入っているプレイヤーはターゲットしない
-    if CFG.Ignore[plr.UserId] ~= nil then return false end
-    if CFG.TeamCheck then
-        local my, their = LP.Team, plr.Team
-        if my and their and my == their then return false end
+-- ===== 自動味方判定（EnvironmentID / TeamID：貼られたコードを統合） =====
+local function if_player_is_on_round_or_another(player)
+    return player:GetAttribute("EnvironmentID") ~= nil
+end
+
+local function chid_to_id(chid)
+    if chid == nil then
+        return string.byte(string.char(0))
     end
-    return true
+    if type(chid) == "number" then
+        return chid
+    end
+    local ok, b = pcall(string.byte, chid)
+    if ok and b then return b end
+    return string.byte(string.char(0))
+end
+
+local function id_to_chid(id)
+    return string.char(id or 0)
+end
+
+local function get_every_player_in_Environment(id)
+    local output = {}
+    for k, v in pairs(game:GetService("Players"):GetChildren()) do
+        if v:IsA("Player") and if_player_is_on_round_or_another(v)
+            and chid_to_id(v:GetAttribute("EnvironmentID")) == id then
+            table.insert(output, { ["chidteam"] = v:GetAttribute("TeamID"), ["player"] = v })
+        end
+    end
+    return output
+end
+
+local function get_every_player_in_Environment_but_without_thisteam(id, id2)
+    local output = get_every_player_in_Environment(id)
+    for k = #output, 1, -1 do
+        local v = output[k]
+        if chid_to_id(v["chidteam"]) == id2 then
+            table.remove(output, k)
+        end
+    end
+    return output
+end
+
+local function get_every_player_in_Environment_but_only_enemy(id, id2)
+    local output = get_every_player_in_Environment(id)
+    for k = #output, 1, -1 do
+        local v = output[k]
+        if chid_to_id(v["chidteam"]) ~= id2 then
+            table.remove(output, k)
+        end
+    end
+    return output
+end
+
+local function getMyEnvironmentId()
+    return chid_to_id(LP:GetAttribute("EnvironmentID"))
+end
+
+local function getMyTeamId()
+    return chid_to_id(LP:GetAttribute("TeamID"))
+end
+
+-- 自分と同じ Environment にいて、TeamID が違うプレイヤーを敵と判定（自動味方判定）
+local function isEnemy(plr)
+    if not plr or plr == LP then return false end
+    if not if_player_is_on_round_or_another(LP) then return false end
+    if not if_player_is_on_round_or_another(plr) then return false end
+    if chid_to_id(plr:GetAttribute("EnvironmentID")) ~= getMyEnvironmentId() then return false end
+    return chid_to_id(plr:GetAttribute("TeamID")) ~= getMyTeamId()
+end
+
+-- 自分と同じ Environment にいて、TeamID が同じプレイヤーを味方と判定
+local function isAlly(plr)
+    if not plr or plr == LP then return false end
+    if not if_player_is_on_round_or_another(LP) then return false end
+    if not if_player_is_on_round_or_another(plr) then return false end
+    if chid_to_id(plr:GetAttribute("EnvironmentID")) ~= getMyEnvironmentId() then return false end
+    return chid_to_id(plr:GetAttribute("TeamID")) == getMyTeamId()
+end
+
+-- 味方・敵の一覧（UI 表示用）
+local function getAutoTeamLists()
+    if not if_player_is_on_round_or_another(LP) then
+        return {}, {}
+    end
+    local envId = getMyEnvironmentId()
+    local teamId = getMyTeamId()
+    local allies, enemies = {}, {}
+    -- only_enemy(env, myTeamId) は TeamID が自分と同じ = 味方
+    for _, entry in ipairs(get_every_player_in_Environment_but_only_enemy(envId, teamId)) do
+        if entry.player ~= LP then
+            table.insert(allies, entry.player)
+        end
+    end
+    -- without_thisteam(env, myTeamId) は TeamID が自分と違う = 敵
+    for _, entry in ipairs(get_every_player_in_Environment_but_without_thisteam(envId, teamId)) do
+        if entry.player ~= LP then
+            table.insert(enemies, entry.player)
+        end
+    end
+    return allies, enemies
 end
 
 local function getBody(plr)
@@ -512,8 +600,6 @@ end
 RunService:BindToRenderStep("RivalsCheatHide", Enum.RenderPriority.Character.Value + 1, hideStep)
 
 -- ===== Fly（キャラクター浮遊：WASD + Space/LeftCtrl） =====
--- Humanoid.PlatformStand を立てて重力を切り、RenderStep で HumanoidRootPart を直接動かす。
--- 他機能（Hide/Orbit/Backstab）より後に動くので Fly が優先される。
 local Fly = {
     active = false,
     char = nil,
@@ -667,9 +753,6 @@ end
 RunService.Heartbeat:Connect(stepNoclip)
 
 -- ===== Underground（今いる場所の真下へ移動） =====
--- Heartbeat で HumanoidRootPart を真下(Depth studs)へ動かしてサーバーに位置を送り、
--- 次の描画で元の位置へ戻す（見た目は元のまま、サーバー上の位置だけ真下になる）。
--- OFF にしたときは最後に記録した元の位置へ戻し、サーバーに反映されるまで数フレーム維持する。
 local UNDERGROUND_RESTORE = "RivalsCheatUndergroundRestore"
 
 local Underground = {
@@ -748,9 +831,6 @@ end)
 RunService.Heartbeat:Connect(updateESP)
 
 -- ===== Rapid Fire / Fast Melee（RIVALS ItemLibrary パッチ：rscripts版を統合） =====
--- RIVALS 本体（GameId 6035872082）の ReplicatedStorage.Modules.ItemLibrary.Items を直接書き換える。
--- 銃：リコイル/スプレッド/精度を 0、クールダウンを 0.001 秒に（Sniper / Crossbow / Bow / RPG は除外）
--- 近接：各種クールダウンを 0.001 秒に
 local GUN_EXCEPTIONS = {
     Sniper   = false,
     Crossbow = true,
@@ -843,7 +923,6 @@ local function applyItemPatch()
 end
 
 -- ===== Rapid Fire / Fast Melee の連打トリガー =====
--- パッチで短縮されたクールダウンを素早く撃ち切るためのクリック送信
 local MELEE_KEYWORDS = {
     "bat", "knife", "sword", "scythe", "hammer", "axe", "karambit", "fist",
     "punch", "dagger", "blade", "wrench", "pan", "spear", "katana", "mace",
@@ -930,12 +1009,6 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ===== Remote Rage（RIVALS 内部モジュール直叩き：リモート射撃 v2） =====
--- FighterController / SpectateController / Modules.Utility / Modules.EnumLibrary を使い、
--- Remotes.Replication.Fighter.UseItem:FireServer を送信する。
--- 敵がいるときは選択した移動先（重なる / 真下 / 後ろ / 真上）へ移動し、
--- 敵がいないときはボイド(0〜RemoteRageVoidRangeのランダム座標)へテレポートしながら攻撃を続ける。
--- Void Hide が ON のときは敵がいないときのボイドテレポートを行わない。
--- CFG.RemoteRage が ON のときだけ動作。
 local Remote = {
     ready = false,
     repS = nil,
@@ -1015,9 +1088,14 @@ local function remoteEquip()
     pcall(function() fc.LocalFighter:EquipItem(remoteSlotNumber()) end)
 end
 
+-- 自動味方判定（EnvironmentID / TeamID）で敵を判定。
+-- 自分がラウンド外（観戦中など）のときだけ、従来のデュエル判定にフォールバックする。
 local function isRemoteEnemy(player)
     if not player or player == LP then return false end
-    if CFG.Ignore[player.UserId] ~= nil then return false end
+
+    if if_player_is_on_round_or_another(LP) then
+        return isEnemy(player)
+    end
 
     local sc = Remote.spectateCtrl
     if sc then
@@ -1037,15 +1115,7 @@ local function isRemoteEnemy(player)
         end)
         if ok and result ~= nil then return result end
     end
-
-    if CFG.TeamCheck then
-        local pTeam = player:GetAttribute("TeamID")
-        local lTeam = LP:GetAttribute("TeamID")
-        if pTeam and lTeam then return pTeam ~= lTeam end
-        local my, their = LP.Team, player.Team
-        if my and their and my == their then return false end
-    end
-    return true
+    return false
 end
 
 -- 無限距離・360度: 距離制限なしで一番近い敵を返す
@@ -1287,8 +1357,6 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ===== Infinite Double Jump（RIVALS FighterController のアイテム MaxDoubleJumps を書き換え） =====
--- 装備中アイテムの Info.MaxDoubleJumps を巨大な値に書き換えて、実質無限に二段ジャンプできるようにする。
--- FighterController は PlayerScripts.Controllers.FighterController から取得（Remote Rage と共用）。
 local DJ = {
     controller = nil,
     fighter = nil,
@@ -1387,9 +1455,6 @@ local function refreshInfiniteDoubleJumps()
 end
 
 -- ===== All Unlock（コスメティック全解放：貼られたスクリプトを統合） =====
--- CosmeticLibrary.Cosmetics を全て CosmeticInventory に追加し、
--- ReplicatedClass.Get / ClientViewModel.Get / EquipCosmetic:FireServer をフックする。
--- CFG.AllUnlock が ON のときだけ動作。
 local COS_FOLDER = "Cryptic Hub"
 local COS_FILE = COS_FOLDER .. "/Rivals Cosmetics.json"
 
@@ -1910,6 +1975,7 @@ local COL_ON   = Color3.fromRGB(110, 255, 150)
 local COL_OFF  = Color3.fromRGB(150, 150, 160)
 local COL_ROW  = Color3.fromRGB(30, 30, 38)
 local COL_ACTIVE = Color3.fromRGB(56, 56, 78)
+local COL_ENEMY = Color3.fromRGB(255, 110, 110)
 
 -- ===== Config 自動保存の状態（本体は下部で定義） =====
 local configReady = false
@@ -1961,7 +2027,6 @@ panelCorner.CornerRadius = UDim.new(0, 10)
 panelCorner.Parent = panel
 
 -- ===== 上部ドラッグバー（長押しでUI移動） =====
--- Frame は Active=true でないと入力を拾わないため TextButton を使用
 local dragBar = Instance.new("TextButton")
 dragBar.Name = "DragBar"
 dragBar.Position = UDim2.new(0, 8, 0, 4)
@@ -2489,7 +2554,7 @@ local function syncUndergroundWithRage()
     end
 end
 
--- ===== Combat ページ（Aim / ターゲット除外） =====
+-- ===== Combat ページ（Aim / 自動味方判定） =====
 local combatPage = pages["Combat"]
 local co = newCounter()
 
@@ -2515,20 +2580,20 @@ makeEditRow(combatPage, co(), "Aim Distance",
     function(v) CFG.MaxDistance = v end,
     function(v) return math.max(v, 1) end)
 
-makeHeader(combatPage, co(), "TARGET EXCLUDE（タップで切替）")
+makeHeader(combatPage, co(), "AUTO TEAM（EnvironmentID / TeamID で自動判定）")
 
-local ignoreSummary = Instance.new("TextLabel")
-ignoreSummary.BackgroundTransparency = 1
-ignoreSummary.LayoutOrder = co()
-ignoreSummary.Size = UDim2.new(1, -8, 0, 26)
-ignoreSummary.Font = Enum.Font.Gotham
-ignoreSummary.TextSize = 10
-ignoreSummary.TextXAlignment = Enum.TextXAlignment.Left
-ignoreSummary.TextYAlignment = Enum.TextYAlignment.Top
-ignoreSummary.TextWrapped = true
-ignoreSummary.TextColor3 = COL_OFF
-ignoreSummary.Text = "除外: なし"
-ignoreSummary.Parent = combatPage
+local teamSummary = Instance.new("TextLabel")
+teamSummary.BackgroundTransparency = 1
+teamSummary.LayoutOrder = co()
+teamSummary.Size = UDim2.new(1, -8, 0, 40)
+teamSummary.Font = Enum.Font.Gotham
+teamSummary.TextSize = 10
+teamSummary.TextXAlignment = Enum.TextXAlignment.Left
+teamSummary.TextYAlignment = Enum.TextYAlignment.Top
+teamSummary.TextWrapped = true
+teamSummary.TextColor3 = COL_OFF
+teamSummary.Text = "ラウンド外"
+teamSummary.Parent = combatPage
 
 -- ===== Rage ページ（レイジ＋Remote Rage） =====
 local ragePage = pages["Rage"]
@@ -2754,6 +2819,19 @@ configPathLabel.TextColor3 = COL_OFF
 configPathLabel.Text = "保存先: " .. CONFIG_FILE
 configPathLabel.Parent = miscPage
 
+local configStatusLabel = Instance.new("TextLabel")
+configStatusLabel.BackgroundTransparency = 1
+configStatusLabel.LayoutOrder = mo()
+configStatusLabel.Size = UDim2.new(1, -8, 0, 26)
+configStatusLabel.Font = Enum.Font.Gotham
+configStatusLabel.TextSize = 10
+configStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+configStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+configStatusLabel.TextWrapped = true
+configStatusLabel.TextColor3 = COL_ON
+configStatusLabel.Text = "状態: 未保存"
+configStatusLabel.Parent = miscPage
+
 -- ===== ESP ページ =====
 local espPage = pages["ESP"]
 local eo = newCounter()
@@ -2899,35 +2977,53 @@ makeKeyRow(kbPage, ko(), "Hide Orbit",
     function(k) CFG.ToggleHideKey = k end)
 makeHeader(kbPage, ko(), "※ UIパネル表示は F4 固定（例: F2 / E / RightShift）")
 
--- ===== ターゲット除外リスト =====
-local ignoreRows = {}   -- [UserId] = { btn, lbl, name }
+-- ===== 自動味方判定リスト（UI 表示のみ：タップ不要） =====
+local teamRows = {}   -- [UserId] = { btn = Frame, lbl, name }
 
-local function updateIgnoreSummary()
-    local names = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if CFG.Ignore[plr.UserId] ~= nil then
-            table.insert(names, plr.Name)
-        end
+local function updateTeamSummary()
+    if not if_player_is_on_round_or_another(LP) then
+        teamSummary.Text = "ラウンド外（EnvironmentID なし）"
+        teamSummary.TextColor3 = COL_OFF
+        return
     end
-    table.sort(names)
-    if #names == 0 then
-        ignoreSummary.Text = "除外: なし（全員ターゲット）"
-        ignoreSummary.TextColor3 = COL_OFF
-    else
-        ignoreSummary.Text = "除外(" .. #names .. "): " .. table.concat(names, ", ")
-        ignoreSummary.TextColor3 = COL_ON
-    end
+    local allies, enemies = getAutoTeamLists()
+    local allyList, enemyList = {}, {}
+    for _, p in ipairs(allies) do table.insert(allyList, p.Name) end
+    for _, p in ipairs(enemies) do table.insert(enemyList, p.Name) end
+    table.sort(allyList)
+    table.sort(enemyList)
+    local allyText = #allyList > 0 and table.concat(allyList, ", ") or "なし"
+    local enemyText = #enemyList > 0 and table.concat(enemyList, ", ") or "なし"
+    teamSummary.Text = "味方(" .. #allyList .. "): " .. allyText .. "\n敵(" .. #enemyList .. "): " .. enemyText
+    teamSummary.TextColor3 = COL_TEXT
 end
 
-local function refreshIgnoreRow(uid)
-    local row = ignoreRows[uid]
+local function playerTeamState(plr)
+    if not plr then return "out" end
+    if isEnemy(plr) then return "enemy" end
+    if isAlly(plr) then return "ally" end
+    return "out"
+end
+
+local function refreshTeamRow(uid)
+    local row = teamRows[uid]
     if not row then return end
-    local on = CFG.Ignore[uid] ~= nil
-    row.lbl.Text = row.name .. "  " .. (on and "[除外]" or "[対象]")
-    row.lbl.TextColor3 = on and COL_ON or COL_OFF
+    local plr = Players:GetPlayerByUserId(uid)
+    if not plr then return end
+    local state = playerTeamState(plr)
+    if state == "enemy" then
+        row.lbl.Text = row.name .. "  [敵]"
+        row.lbl.TextColor3 = COL_ENEMY
+    elseif state == "ally" then
+        row.lbl.Text = row.name .. "  [味方]"
+        row.lbl.TextColor3 = COL_ON
+    else
+        row.lbl.Text = row.name .. "  [対象外]"
+        row.lbl.TextColor3 = COL_OFF
+    end
 end
 
-local function refreshIgnoreList()
+local function refreshTeamList()
     local list = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LP then
@@ -2941,20 +3037,18 @@ local function refreshIgnoreList()
     local keep = {}
     for i, plr in ipairs(list) do
         keep[plr.UserId] = true
-        local row = ignoreRows[plr.UserId]
+        local row = teamRows[plr.UserId]
         if not row then
-            local b = Instance.new("TextButton")
-            b.Name = "Ign_" .. plr.UserId
-            b.Size = UDim2.new(1, -8, 0, 28)
-            b.BackgroundColor3 = COL_ROW
-            b.BorderSizePixel = 0
-            b.AutoButtonColor = true
-            b.Text = ""
-            b.Parent = combatPage
+            local f = Instance.new("Frame")
+            f.Name = "Team_" .. plr.UserId
+            f.Size = UDim2.new(1, -8, 0, 28)
+            f.BackgroundColor3 = COL_ROW
+            f.BorderSizePixel = 0
+            f.Parent = combatPage
 
             local c = Instance.new("UICorner")
             c.CornerRadius = UDim.new(0, 6)
-            c.Parent = b
+            c.Parent = f
 
             local lbl = Instance.new("TextLabel")
             lbl.BackgroundTransparency = 1
@@ -2965,48 +3059,33 @@ local function refreshIgnoreList()
             lbl.TextXAlignment = Enum.TextXAlignment.Left
             lbl.TextColor3 = COL_OFF
             lbl.Active = false
-            lbl.Parent = b
+            lbl.Parent = f
 
-            row = { btn = b, lbl = lbl, name = plr.Name }
-            ignoreRows[plr.UserId] = row
-
-            local uid = plr.UserId
-            b.Activated:Connect(function()
-                if CFG.Ignore[uid] ~= nil then
-                    CFG.Ignore[uid] = nil
-                else
-                    local p = Players:GetPlayerByUserId(uid)
-                    if not p then return end
-                    CFG.Ignore[uid] = p.Name
-                end
-                refreshIgnoreRow(uid)
-                updateIgnoreSummary()
-                markConfigDirty()
-            end)
+            row = { btn = f, lbl = lbl, name = plr.Name }
+            teamRows[plr.UserId] = row
         end
         row.name = plr.Name
         row.btn.LayoutOrder = 1000 + i
-        refreshIgnoreRow(plr.UserId)
+        refreshTeamRow(plr.UserId)
     end
 
-    for uid, row in pairs(ignoreRows) do
+    for uid, row in pairs(teamRows) do
         if not keep[uid] then
             row.btn:Destroy()
-            ignoreRows[uid] = nil
+            teamRows[uid] = nil
         end
     end
 
-    updateIgnoreSummary()
+    updateTeamSummary()
 end
 
-refreshIgnoreList()
+refreshTeamList()
 
 Players.PlayerAdded:Connect(function()
-    task.defer(refreshIgnoreList)
+    task.defer(refreshTeamList)
 end)
 Players.PlayerRemoving:Connect(function(plr)
-    CFG.Ignore[plr.UserId] = nil
-    task.defer(refreshIgnoreList)
+    task.defer(refreshTeamList)
 end)
 
 -- ===== Config 保存 / 読み込み（Cryptic Hub/Rivals Config.json） =====
@@ -3030,20 +3109,13 @@ local function decodeKey(text)
 end
 
 local function collectConfig()
-    local ignore = {}
-    for uid, name in pairs(CFG.Ignore) do
-        if type(name) == "string" then
-            ignore[tostring(uid)] = name
-        end
-    end
     return {
-        Version = 5,
+        Version = 6,
         Aimbot = CFG.Aimbot,
         AimTurnBody = CFG.AimTurnBody,
         Smooth = CFG.Smooth,
         FOV = numForSave(CFG.FOV),
         MaxDistance = numForSave(CFG.MaxDistance),
-        TeamCheck = CFG.TeamCheck,
         RageBot = CFG.RageBot,
         RageFOV = numForSave(CFG.RageFOV),
         RageMaxDistance = numForSave(CFG.RageMaxDistance),
@@ -3105,8 +3177,15 @@ local function collectConfig()
             ToggleUndergroundKey = CFG.ToggleUndergroundKey.Name,
             ToggleHideKey = CFG.ToggleHideKey.Name,
         },
-        Ignore = ignore,
     }
+end
+
+local function setConfigStatus(text, ok)
+    if not configStatusLabel then return end
+    pcall(function()
+        configStatusLabel.Text = text
+        configStatusLabel.TextColor3 = ok and COL_ON or COL_ENEMY
+    end)
 end
 
 saveConfig = function(silent)
@@ -3119,6 +3198,11 @@ saveConfig = function(silent)
         local http = game:GetService("HttpService")
         writefile(CONFIG_FILE, http:JSONEncode(collectConfig()))
     end)
+    if ok then
+        setConfigStatus("状態: 保存済み " .. tostring(os.date("%H:%M:%S")), true)
+    else
+        setConfigStatus("状態: 保存失敗 " .. tostring(err), false)
+    end
     if not silent then
         if ok then
             print("RIVALS config saved: " .. CONFIG_FILE)
@@ -3145,7 +3229,6 @@ local function applyConfig(data)
     CFG.Smooth = readNum("Smooth", CFG.Smooth)
     CFG.FOV = readNum("FOV", CFG.FOV)
     CFG.MaxDistance = readNum("MaxDistance", CFG.MaxDistance)
-    CFG.TeamCheck = readBool("TeamCheck", CFG.TeamCheck)
 
     CFG.RageBot = readBool("RageBot", CFG.RageBot)
     CFG.RageFOV = readNum("RageFOV", CFG.RageFOV)
@@ -3249,17 +3332,6 @@ local function applyConfig(data)
         CFG.ToggleHideKey = applyKey("ToggleHideKey", CFG.ToggleHideKey)
     end
 
-    if type(data.Ignore) == "table" then
-        local newIgnore = {}
-        for uidStr, name in pairs(data.Ignore) do
-            local uid = tonumber(uidStr)
-            if uid and type(name) == "string" then
-                newIgnore[uid] = name
-            end
-        end
-        CFG.Ignore = newIgnore
-    end
-
     return true
 end
 
@@ -3273,7 +3345,7 @@ local function refreshConfigFields()
     refreshWeaponSlotRow()
     refreshRemotePlaceRow()
     refreshGui()
-    refreshIgnoreList()
+    refreshTeamList()
 end
 
 loadConfig = function(silent)
@@ -3286,15 +3358,18 @@ loadConfig = function(silent)
         return http:JSONDecode(readfile(CONFIG_FILE))
     end)
     if not ok then
+        setConfigStatus("状態: 読み込み失敗 " .. tostring(data), false)
         if not silent then print("RIVALS config load failed: " .. tostring(data)) end
         return false
     end
     if type(data) ~= "table" then
+        setConfigStatus("状態: 設定ファイルなし", false)
         if not silent then print("RIVALS config not found: " .. CONFIG_FILE) end
         return false
     end
     local applied = applyConfig(data)
     if not applied then
+        setConfigStatus("状態: 設定ファイルが不正", false)
         if not silent then print("RIVALS config invalid") end
         return false
     end
@@ -3325,6 +3400,7 @@ loadConfig = function(silent)
         end)
     end
 
+    setConfigStatus("状態: 読み込み済み " .. tostring(os.date("%H:%M:%S")), true)
     if not silent then print("RIVALS config loaded: " .. CONFIG_FILE) end
     return true
 end
@@ -3332,10 +3408,10 @@ end
 -- 起動時に設定を自動読み込み
 loadConfig(true)
 
--- 名前変更や取りこぼしに備えて1秒ごとに同期
+-- 名前変更・ラウンド開始/終了に備えて1秒ごとに味方判定を同期
 task.spawn(function()
     while gui.Parent do
-        refreshIgnoreList()
+        refreshTeamList()
         task.wait(1)
     end
 end)
