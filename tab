@@ -93,7 +93,7 @@ local CFG = {
     RemoteRage          = false,
     ToggleRemoteKey     = Enum.KeyCode.F8,
     RemoteRageFireRate  = 0.0005,      -- 送信間隔(秒)
-    RemoteRageRange     = inf,         -- ターゲット捕捉距離(studs)
+    RemoteRageRange     = 10000000000,         -- ターゲット捕捉距離(studs)
     RemoteRageSlots     = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- ESP
