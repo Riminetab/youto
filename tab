@@ -1,17 +1,21 @@
---[[ RIVALS (Roblox) チートスクリプト v4.8
+--[[ RIVALS (Roblox) チートスクリプト v5.3
      機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
             レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
             Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
             ハイド（マップ中心を円に高速旋回）/
             ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）/
             Rapid Fire（ガン連射）/ Fast Melee（近接高速振り）/
-            Remote Rage（RIVALS内部モジュール直叩きのリモート射撃）/
+            Remote Rage（RIVALS内部モジュール直叩きのリモート射撃：移動先を選択可）/
             Infinite Double Jump（二段ジャンプ無限化）/
             All Unlock（コスメティック全解放）/
+            Fly（キャラクター浮遊：WASD + Space/LeftCtrl）/
+            Noclip（当たり判定無効化）/
+            Underground（今いる場所の真下へ移動）/
             タブ式UI（Combat / Rage / Misc / ESP / Character / Keybind）/
             パネル長押しドラッグ移動 /
             Config 保存・読み込み（自動保存 / 自動読込）
-     変更 : 設定の保存・読み込みを追加（Cryptic Hub/Rivals Config.json）/ MiscにCONFIGセクション追加
+     変更 : Rage機能をONにしたらUndergroundを自動OFF /
+            Remote Rage の移動先を選択可能に（重なる / 真下 / 後ろ / 真上）
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -26,12 +30,18 @@
          F8          Remote Rage ON/OFF
          F9          Infinite Double Jump ON/OFF
          F10         All Unlock ON/OFF
+         F11         Fly ON/OFF（WASD + Space/LeftCtrl）
+         F12         Noclip ON/OFF
+         U           Underground ON/OFF
+         V           Void Hide ON/OFF
        [スマホ]
          右上の UI ボタン … UIパネル表示 / 非表示
          パネル上部を長押ししてドラッグ → UI移動
          パネル上部のタブ（Combat / Rage / Misc / ESP / Character / Keybind）をタップ → カテゴリ切替
          各項目をタップ → ON/OFF、Weapon 1 → Primary / Secondary / Melee 切替
+         Rage タブの Place → 重なる / 真下 / 後ろ / 真上 を切替
          数値欄をタップ → 入力して確定（inf で無限）
+         Character タブ → Inf Double Jump / Fly / Noclip / Underground / Hide Orbit
          Keybind タブ → キー名を入力して変更
          Misc タブ → Save Config / Load Config
          右側の AIM ボタン … 押している間エイムアシスト（体も向く）
@@ -88,6 +98,20 @@ local CFG = {
     HideSpeed        = 99999,
     HideFaceTangent  = true,
 
+    -- Fly（キャラクター浮遊：WASD + Space/LeftCtrl）
+    Fly              = false,
+    ToggleFlyKey     = Enum.KeyCode.F11,
+    FlySpeed         = 80,     -- 移動速度(studs/s)
+
+    -- Noclip（当たり判定を無効化して壁・床をすり抜ける）
+    Noclip           = false,
+    ToggleNoclipKey  = Enum.KeyCode.F12,
+
+    -- Underground（今いる場所の真下へ移動）
+    Underground          = false,
+    ToggleUndergroundKey = Enum.KeyCode.U,
+    UndergroundDepth     = 7,     -- 今いる場所から真下に何stud下がるか
+
     -- Rapid Fire（ガン連射）
     RapidFire        = false,
     ToggleRapidKey   = Enum.KeyCode.F6,
@@ -99,11 +123,20 @@ local CFG = {
     FastMeleeDelay   = 0.05,   -- 連打間隔(秒) 小さいほど速い
 
     -- Remote Rage（RIVALS内部モジュールを直接叩いてリモート射撃）
-    RemoteRage          = false,
-    ToggleRemoteKey     = Enum.KeyCode.F8,
-    RemoteRageFireRate  = 0.0005,      -- 送信間隔(秒)
-    RemoteRageRange     = 500,         -- ターゲット捕捉距離(studs)
-    RemoteRageSlots     = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
+    RemoteRage                = false,
+    ToggleRemoteKey           = Enum.KeyCode.F8,
+    RemoteRageFireRate        = 0.0005,      -- 送信間隔(秒)
+    RemoteRageMoveInterval    = 0.01,        -- 移動(敵の位置/ボイド)の更新間隔(秒)
+    RemoteRageVoidRange       = 100000000,   -- 敵がいないときのランダム座標の範囲(0〜1億)
+    RemoteRagePlace           = "Overlap",   -- 移動先: "Overlap"=重なる / "Below"=真下 / "Behind"=後ろ / "Above"=真上
+    RemoteRageBelowOffset     = 3,           -- 真下: 敵の何stud下へ移動するか
+    RemoteRageAboveOffset     = 3,           -- 真上: 敵の何stud上へ移動するか
+    RemoteRageBehindOffset    = 2,           -- 後ろ: 敵の何stud後ろへ移動するか
+    RemoteRageSlots           = { primary" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
+
+    -- Void Hide（ONのとき、敵がいないときのボイド(ランダム座標)テレポートをしない）
+    VoidHide                  = false,
+    ToggleVoidHideKey         = Enum.KeyCode.L,
 
     -- Infinite Double Jump（アイテムの MaxDoubleJumps を書き換えて二段ジャンプ無限化）
     InfDoubleJump       = false,
@@ -126,6 +159,8 @@ pcall(function() RunService:UnbindFromRenderStep("RivalsCheatAim") end)
 pcall(function() RunService:UnbindFromRenderStep("RivalsCheatRageOrbit") end)
 pcall(function() RunService:UnbindFromRenderStep("RivalsCheatHide") end)
 pcall(function() RunService:UnbindFromRenderStep("RivalsCheatRemoteRestore") end)
+pcall(function() RunService:UnbindFromRenderStep("RivalsCheatFly") end)
+pcall(function() RunService:UnbindFromRenderStep("RivalsCheatUndergroundRestore") end)
 for _, d in ipairs(workspace:GetDescendants()) do
     if d.Name == "RC_ESP" then d:Destroy() end
 end
@@ -137,6 +172,26 @@ pcall(function()
     local pg = LP:FindFirstChild("PlayerGui")
     local g = pg and pg:FindFirstChild("RivalsCheatGui")
     if g then g:Destroy() end
+end)
+
+-- Fly / Noclip の前回状態を復元（再実行時）
+local sharedEnv = (type(shared) == "table") and shared or _G
+pcall(function()
+    local prev = sharedEnv.RivalsCheatFlyState
+    if type(prev) == "table" and prev.hum then
+        pcall(function() prev.hum.PlatformStand = prev.old end)
+    end
+    sharedEnv.RivalsCheatFlyState = nil
+
+    local parts = sharedEnv.RivalsCheatNoclipState
+    if type(parts) == "table" then
+        for part in pairs(parts) do
+            if part and part.Parent then
+                pcall(function() part.CanCollide = true end)
+            end
+        end
+    end
+    sharedEnv.RivalsCheatNoclipState = nil
 end)
 
 -- Infinite Double Jump の前回購読を後始末
@@ -335,7 +390,7 @@ end)
 -- ===== レイジボット移動：Backstab（相手の真後ろ固定） / 周回（相手の真下を中心に高速で回る） =====
 -- カメラ更新より前に動かすことで、同じフレームのカメラスナップが最新位置に合う
 local function rageOrbitStep(dt)
-    if not CFG.RageBot or CFG.Hide then return end
+    if not CFG.RageBot or CFG.Hide or CFG.Fly then return end
     if not CFG.RageOrbit and not CFG.RageBackstab then return end
     local info = rageInfo
     if not info then return end
@@ -422,7 +477,7 @@ local function resetOrbit()
 end
 
 local function hideStep(dt)
-    if not CFG.Hide then return end
+    if not CFG.Hide or CFG.Fly then return end
     local char = LP.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if not root then return end
@@ -455,6 +510,240 @@ local function hideStep(dt)
 end
 
 RunService:BindToRenderStep("RivalsCheatHide", Enum.RenderPriority.Character.Value + 1, hideStep)
+
+-- ===== Fly（キャラクター浮遊：WASD + Space/LeftCtrl） =====
+-- Humanoid.PlatformStand を立てて重力を切り、RenderStep で HumanoidRootPart を直接動かす。
+-- 他機能（Hide/Orbit/Backstab）より後に動くので Fly が優先される。
+local Fly = {
+    active = false,
+    char = nil,
+    root = nil,
+    hum = nil,
+    pos = Vector3.zero,
+    oldPlatformStand = false,
+}
+
+local flyControls = nil
+local function getFlyControls()
+    if flyControls then return flyControls end
+    local ok, res = pcall(function()
+        local ps = LP:FindFirstChild("PlayerScripts")
+        local pm = ps and ps:FindFirstChild("PlayerModule")
+        if not pm then return nil end
+        local module = require(pm)
+        if type(module) ~= "table" or type(module.GetControls) ~= "function" then return nil end
+        return module:GetControls()
+    end)
+    if ok and res then
+        flyControls = res
+    end
+    return flyControls
+end
+
+local function stopFly()
+    if not Fly.active then return end
+    if Fly.hum then
+        pcall(function() Fly.hum.PlatformStand = Fly.oldPlatformStand end)
+    end
+    Fly.active = false
+    Fly.char = nil
+    Fly.root = nil
+    Fly.hum = nil
+    sharedEnv.RivalsCheatFlyState = nil
+end
+
+local function flyStep(dt)
+    if not CFG.Fly then
+        if Fly.active then stopFly() end
+        return
+    end
+    local char = LP.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum or hum.Health <= 0 then
+        if Fly.active then stopFly() end
+        return
+    end
+
+    if not Fly.active or Fly.char ~= char then
+        if Fly.active then stopFly() end
+        Fly.active = true
+        Fly.char = char
+        Fly.root = root
+        Fly.hum = hum
+        Fly.pos = root.Position
+        Fly.oldPlatformStand = hum.PlatformStand
+        hum.PlatformStand = true
+        sharedEnv.RivalsCheatFlyState = { hum = hum, old = Fly.oldPlatformStand }
+    end
+
+    local cam = workspace.CurrentCamera
+    local look = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+    local right = cam and cam.CFrame.RightVector or Vector3.new(1, 0, 0)
+
+    local move = Vector3.zero
+    if UIS:IsKeyDown(Enum.KeyCode.W) then move = move + look end
+    if UIS:IsKeyDown(Enum.KeyCode.S) then move = move - look end
+    if UIS:IsKeyDown(Enum.KeyCode.D) then move = move + right end
+    if UIS:IsKeyDown(Enum.KeyCode.A) then move = move - right end
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0, 1, 0) end
+    if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.C) then
+        move = move - Vector3.new(0, 1, 0)
+    end
+
+    -- スマホ：バーチャルサムスティックの入力をカメラ基準で反映（上下はカメラの向きに追従）
+    if move.Magnitude < 0.001 and UIS.TouchEnabled then
+        local controls = getFlyControls()
+        if controls then
+            local okv, mv = pcall(function() return controls:GetMoveVector() end)
+            if okv and typeof(mv) == "Vector3" and mv.Magnitude > 0.05 then
+                move = move + look * mv.Y + right * mv.X
+            end
+        end
+    end
+
+    if move.Magnitude > 0.001 then
+        move = move.Unit * math.max(CFG.FlySpeed, 1) * dt
+    end
+    Fly.pos = Fly.pos + move
+
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.001 then
+        flat = Vector3.new(0, 0, -1)
+    else
+        flat = flat.Unit
+    end
+    root.CFrame = CFrame.lookAt(Fly.pos, Fly.pos + flat)
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+RunService:BindToRenderStep("RivalsCheatFly", Enum.RenderPriority.Character.Value + 2, flyStep)
+
+-- ===== Noclip（キャラクターの当たり判定を無効化） =====
+local Noclip = {
+    char = nil,
+    saved = {},
+}
+
+local function restoreNoclip()
+    for part in pairs(Noclip.saved) do
+        if part and part.Parent then
+            pcall(function() part.CanCollide = true end)
+        end
+    end
+    for part in pairs(Noclip.saved) do
+        Noclip.saved[part] = nil
+    end
+    Noclip.char = nil
+    sharedEnv.RivalsCheatNoclipState = nil
+end
+
+local function stepNoclip()
+    if not CFG.Noclip then
+        if Noclip.char ~= nil or next(Noclip.saved) ~= nil then
+            restoreNoclip()
+        end
+        return
+    end
+    local char = LP.Character
+    if not char then
+        if next(Noclip.saved) ~= nil then restoreNoclip() end
+        return
+    end
+    if Noclip.char ~= char then
+        restoreNoclip()
+        Noclip.char = char
+    end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") and d.CanCollide then
+            Noclip.saved[d] = true
+            d.CanCollide = false
+        end
+    end
+    sharedEnv.RivalsCheatNoclipState = Noclip.saved
+end
+
+RunService.Heartbeat:Connect(stepNoclip)
+
+-- ===== Underground（今いる場所の真下へ移動） =====
+-- Heartbeat で HumanoidRootPart を真下(Depth studs)へ動かしてサーバーに位置を送り、
+-- 次の描画で元の位置へ戻す（見た目は元のまま、サーバー上の位置だけ真下になる）。
+-- OFF にしたときは最後に記録した元の位置へ戻し、サーバーに反映されるまで数フレーム維持する。
+local UNDERGROUND_RESTORE = "RivalsCheatUndergroundRestore"
+
+local Underground = {
+    active = false,
+    lastCF = nil,      -- 真下へ送る直前の元の位置（OFF にしたとき戻る位置）
+    fixConn = nil,     -- OFF 後に元の位置を維持するための Heartbeat 接続
+}
+
+local function clearUndergroundFix()
+    if Underground.fixConn then
+        pcall(function() Underground.fixConn:Disconnect() end)
+        Underground.fixConn = nil
+    end
+end
+
+local function stopUnderground()
+    pcall(function() RunService:UnbindFromRenderStep(UNDERGROUND_RESTORE) end)
+    if not Underground.active then return end
+    Underground.active = false
+
+    local restoreCF = Underground.lastCF
+    Underground.lastCF = nil
+    if not restoreCF then return end
+
+    -- すぐに元の位置へ戻し、サーバーへ反映されるまで数フレーム維持する
+    clearUndergroundFix()
+    local function applyRestore()
+        local char = LP.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root then
+            root.CFrame = restoreCF
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+    end
+    applyRestore()
+    local endTime = os.clock() + 0.25
+    Underground.fixConn = RunService.Heartbeat:Connect(function()
+        applyRestore()
+        if os.clock() >= endTime then
+            clearUndergroundFix()
+        end
+    end)
+end
+
+RunService.Heartbeat:Connect(function()
+    if not CFG.Underground then return end
+    local char = LP.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return end
+
+    local oldCF = myRoot.CFrame
+    local oldVel = myRoot.Velocity
+    local oldRotVel = myRoot.RotVelocity
+
+    -- 元の位置を記録（OFF にしたときここへ戻す）
+    Underground.active = true
+    Underground.lastCF = oldCF
+
+    -- 今自分がいる場所の真下へ移動する
+    local desyncPos = myRoot.Position - Vector3.new(0, CFG.UndergroundDepth, 0)
+    local desyncCF = CFrame.new(desyncPos) * oldCF.Rotation
+
+    -- サーバーには真下の位置を送り、自分の画面では次の描画で元の位置に戻す
+    myRoot.CFrame = desyncCF
+    RunService:BindToRenderStep(UNDERGROUND_RESTORE, 100, function()
+        if myRoot then
+            myRoot.CFrame = oldCF
+            myRoot.Velocity = oldVel
+            myRoot.RotVelocity = oldRotVel
+        end
+        RunService:UnbindFromRenderStep(UNDERGROUND_RESTORE)
+    end)
+end)
 
 RunService.Heartbeat:Connect(updateESP)
 
@@ -640,9 +929,12 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- ===== Remote Rage（RIVALS 内部モジュール直叩き：リモート射撃） =====
+-- ===== Remote Rage（RIVALS 内部モジュール直叩き：リモート射撃 v2） =====
 -- FighterController / SpectateController / Modules.Utility / Modules.EnumLibrary を使い、
 -- Remotes.Replication.Fighter.UseItem:FireServer を送信する。
+-- 敵がいるときは選択した移動先（重なる / 真下 / 後ろ / 真上）へ移動し、
+-- 敵がいないときはボイド(0〜RemoteRageVoidRangeのランダム座標)へテレポートしながら攻撃を続ける。
+-- Void Hide が ON のときは敵がいないときのボイドテレポートを行わない。
 -- CFG.RemoteRage が ON のときだけ動作。
 local Remote = {
     ready = false,
@@ -653,6 +945,12 @@ local Remote = {
     spectateCtrl = nil,
     deflecting = {},
     lastFire = 0,
+    lastMove = 0,
+    moveCF = nil,       -- 現在のテレポート先（サーバーに送る位置）
+    moveMode = nil,     -- "enemy" = 敵基準の移動先 / "void" = ランダム座標へテレポート
+    lastHead = nil,     -- 最後に見た敵の頭（ボイドテレポート中の照準に使う）
+    lastHeadCF = nil,
+    lastHeadPos = nil,
 }
 
 local function cref(v)
@@ -750,6 +1048,7 @@ local function isRemoteEnemy(player)
     return true
 end
 
+-- 無限距離・360度: 距離制限なしで一番近い敵を返す
 local function remoteGetClosestTarget()
     local char = LP.Character
     if not char then return nil end
@@ -757,7 +1056,7 @@ local function remoteGetClosestTarget()
     if not myRoot then return nil end
 
     local closestPlayer, closestRoot, closestHead = nil, nil, nil
-    local closestDist = CFG.RemoteRageRange
+    local closestDist = math.huge
     for _, player in ipairs(Players:GetPlayers()) do
         if isRemoteEnemy(player) then
             local pChar = player.Character
@@ -780,19 +1079,49 @@ local function remoteGetClosestTarget()
     return closestPlayer, closestRoot, closestHead
 end
 
-local function remoteHasKnifeViewModel(targetPlayer)
-    if not targetPlayer then return false end
-    local viewModels = workspace:FindFirstChild("ViewModels")
-    if not viewModels then return false end
-    local targetName = targetPlayer.Name
-    for _, model in ipairs(viewModels:GetChildren()) do
-        if model:IsA("Model")
-            and string.find(model.Name, targetName, 1, true)
-            and string.find(model.Name, "Knife", 1, true) then
-            return true
+-- 0〜RemoteRageVoidRange の整数ランダム座標を作る（ボイド）
+local function getRandomVoidPosition()
+    local range = CFG.RemoteRageVoidRange
+    return Vector3.new(
+        math.floor(math.random() * (range + 1)),
+        math.floor(math.random() * (range + 1)),
+        math.floor(math.random() * (range + 1))
+    )
+end
+
+-- 選択された移動先の CFrame を作る
+-- Overlap=敵と重なる / Below=真下 / Behind=真後ろ / Above=真上
+local function remotePlaceCF(targetRoot, targetHead)
+    local place = CFG.RemoteRagePlace or "Overlap"
+    local lookTargetPos = (targetHead or targetRoot).Position
+
+    local function makeCF(pos)
+        if (pos - lookTargetPos).Magnitude < 0.01 then
+            return CFrame.new(pos) * targetRoot.CFrame.Rotation
         end
+        return CFrame.lookAt(pos, lookTargetPos)
     end
-    return false
+
+    if place == "Below" then
+        local pos = targetRoot.Position - Vector3.new(0, math.max(CFG.RemoteRageBelowOffset, 0), 0)
+        return makeCF(pos)
+    elseif place == "Above" then
+        local pos = targetRoot.Position + Vector3.new(0, math.max(CFG.RemoteRageAboveOffset, 0), 0)
+        return makeCF(pos)
+    elseif place == "Behind" then
+        local lv = targetRoot.CFrame.LookVector
+        local flat = Vector3.new(lv.X, 0, lv.Z)
+        if flat.Magnitude < 0.001 then
+            flat = Vector3.new(0, 0, -1)
+        else
+            flat = flat.Unit
+        end
+        local pos = targetRoot.Position - flat * math.max(CFG.RemoteRageBehindOffset, 0.5)
+        return makeCF(pos)
+    end
+
+    -- Overlap: 敵と全く同じ位置・向き
+    return targetRoot.CFrame
 end
 
 local function remoteUpdateDeflection()
@@ -834,26 +1163,51 @@ local function remoteStep()
 
     remoteUpdateDeflection()
 
+    local char = LP.Character
+    local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return end
+
     local targetPlayer, targetRoot, targetHead = remoteGetClosestTarget()
-    local desyncCF = nil
-    if targetRoot and targetHead then
-        local desyncPos
-        if remoteHasKnifeViewModel(targetPlayer) then
-            desyncPos = (targetRoot.CFrame * CFrame.new(0, 6, 0)).Position
-        else
-            desyncPos = (targetRoot.CFrame * CFrame.new(0, 1, 2)).Position
-        end
-        desyncCF = CFrame.lookAt(desyncPos, targetHead.Position)
+    local hasEnemy = targetRoot ~= nil and targetHead ~= nil
+
+    if hasEnemy then
+        Remote.lastHead = targetHead
+        Remote.lastHeadCF = targetHead.CFrame
+        Remote.lastHeadPos = targetHead.Position
     end
 
-    local myChar = LP.Character
-    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local now = tick()
+    local modeNow
+    if hasEnemy then
+        modeNow = "enemy"
+    elseif CFG.VoidHide then
+        modeNow = nil          -- Void Hide: 敵がいないときはボイドテレポートしない
+    else
+        modeNow = "void"
+    end
 
-    if desyncCF and myRoot then
+    local moveCF = nil
+    if modeNow then
+        -- 0.01秒に1回、移動先を更新（敵がいなくなった瞬間はすぐボイドへ切り替える）
+        if modeNow ~= Remote.moveMode or not Remote.moveCF
+            or (now - Remote.lastMove) >= CFG.RemoteRageMoveInterval then
+            Remote.lastMove = now
+            if hasEnemy then
+                Remote.moveCF = remotePlaceCF(targetRoot, targetHead) -- 重なる/真下/後ろ/真上
+            else
+                Remote.moveCF = CFrame.new(getRandomVoidPosition()) -- 0〜1億のランダム座標(ボイド)
+            end
+            Remote.moveMode = modeNow
+        end
+        moveCF = Remote.moveCF
+
+        -- サーバーには moveCF を送り、自分の画面では次の描画で元の位置に戻す
         local oldCF = myRoot.CFrame
         local oldVel = myRoot.Velocity
         local oldRotVel = myRoot.RotVelocity
-        myRoot.CFrame = desyncCF
+        myRoot.Velocity = Vector3.zero
+        myRoot.RotVelocity = Vector3.zero
+        myRoot.CFrame = moveCF
         RunService:BindToRenderStep("RivalsCheatRemoteRestore", 101, function()
             if myRoot then
                 myRoot.CFrame = oldCF
@@ -862,37 +1216,59 @@ local function remoteStep()
             end
             RunService:UnbindFromRenderStep("RivalsCheatRemoteRestore")
         end)
+    else
+        -- テレポートなし: 次の敵出現時に即座に移動できるよう状態をリセット
+        Remote.moveMode = nil
+        Remote.moveCF = nil
     end
 
-    if not targetPlayer or not targetHead or not targetRoot then return end
-    if Remote.deflecting[targetPlayer] then return end
-    if not myRoot then return end
-
+    -- 攻撃処理（敵がいなくても続ける）
+    if hasEnemy and Remote.deflecting[targetPlayer] then return end
     local fc = Remote.fighterCtrl
     if not fc or not fc.LocalFighter then return end
     local item = fc.LocalFighter.EquippedItem
     if not item then return end
+    if tick() - Remote.lastFire < CFG.RemoteRageFireRate then return end
+    Remote.lastFire = tick()
 
-    local now = tick()
-    if now - Remote.lastFire < CFG.RemoteRageFireRate then return end
-    Remote.lastFire = now
+    local originCF = moveCF or myRoot.CFrame
+    local originPos = originCF.Position
+    local targetPos, targetCF, headRef
+    if hasEnemy then
+        targetPos = targetHead.Position
+        targetCF = targetHead.CFrame
+        headRef = targetHead
+    elseif Remote.lastHeadPos then
+        -- ボイドテレポート中／敵がいないとき: 最後に見た敵の頭を照準に使う
+        targetPos = Remote.lastHeadPos
+        targetCF = Remote.lastHeadCF or CFrame.new(Remote.lastHeadPos)
+        headRef = (Remote.lastHead and Remote.lastHead.Parent) and Remote.lastHead
+            or char:FindFirstChild("Head") or myRoot
+    else
+        -- 一度も敵を見ていない: 向いている方向へ撃つ
+        targetPos = originPos + originCF.LookVector * 100
+        targetCF = CFrame.new(targetPos, targetPos + originCF.LookVector)
+        headRef = char:FindFirstChild("Head") or myRoot
+    end
 
-    local originPos = desyncCF and desyncCF.Position or targetRoot.Position
-    local targetPos = targetHead.Position
-    local aimCF = CFrame.lookAt(originPos, targetPos)
-    local targetCF = targetHead.CFrame
+    local aimCF
+    if (originPos - targetPos).Magnitude < 0.001 then
+        aimCF = CFrame.lookAt(originPos, originPos + originCF.LookVector)
+    else
+        aimCF = CFrame.lookAt(originPos, targetPos)
+    end
     local randomOffset = Vector3.new(
         (math.random() - 0.5) * 0.1,
         (math.random() - 0.5) * 0.1,
         (math.random() - 0.5) * 0.1
     )
     local aimedPos = targetPos + randomOffset
-    local objSpaceHeadOffset = targetHead.CFrame:ToObjectSpace(CFrame.new(aimedPos))
+    local objSpaceHeadOffset = targetCF:ToObjectSpace(CFrame.new(aimedPos))
     local cameradata = {}
     cameradata[utf8.char(1)] = {
         [utf8.char(0)] = Remote.util:EncodeCFrame(aimCF),
         [utf8.char(1)] = Remote.util:EncodeCFrame(targetCF),
-        [utf8.char(2)] = targetHead,
+        [utf8.char(2)] = headRef,
         [utf8.char(3)] = Remote.util:EncodeCFrame(objSpaceHeadOffset),
     }
 
@@ -2041,11 +2417,15 @@ local function refreshGui()
     setRow("Rage Orbit", CFG.RageOrbit)
     setRow("Backstab", CFG.RageBackstab)
     setRow("Remote Rage", CFG.RemoteRage)
+    setRow("Void Hide", CFG.VoidHide)
     setRow("All Unlock", CFG.AllUnlock)
     setRow("Rapid Fire", CFG.RapidFire)
     setRow("Fast Melee", CFG.FastMelee)
     setRow("ESP", CFG.ESP)
     setRow("Inf Double Jump", CFG.InfDoubleJump)
+    setRow("Fly", CFG.Fly)
+    setRow("Noclip", CFG.Noclip)
+    setRow("Underground", CFG.Underground)
     setRow("Hide Orbit", CFG.Hide)
     setRow("Hide Face Tangent", CFG.HideFaceTangent)
     markConfigDirty()
@@ -2070,6 +2450,43 @@ local function setAllUnlock(on)
     task.spawn(function()
         pcall(cosTick)
     end)
+end
+
+local function setFly(on)
+    CFG.Fly = on
+    if not on then
+        stopFly()
+    end
+    refreshGui()
+end
+
+local function setNoclip(on)
+    CFG.Noclip = on
+    if not on then
+        restoreNoclip()
+    end
+    refreshGui()
+end
+
+local function setUnderground(on)
+    CFG.Underground = on
+    if not on then
+        stopUnderground()
+    end
+    refreshGui()
+end
+
+-- Rage タブの機能がどれか1つでも ON かどうか
+local function isRageFeatureOn()
+    return CFG.RageBot == true or CFG.RageOrbit == true or CFG.RageBackstab == true
+        or CFG.RemoteRage == true or CFG.VoidHide == true
+end
+
+-- Rage タブの機能をどれか ON にしたら Underground を OFF にする
+local function syncUndergroundWithRage()
+    if CFG.Underground and isRageFeatureOn() then
+        setUnderground(false)
+    end
 end
 
 -- ===== Combat ページ（Aim / ターゲット除外） =====
@@ -2120,16 +2537,19 @@ local ro = newCounter()
 makeHeader(ragePage, ro(), "RAGE")
 makeRow(ragePage, ro(), "RageBot", function()
     CFG.RageBot = not CFG.RageBot
+    syncUndergroundWithRage()
     refreshGui()
 end)
 makeRow(ragePage, ro(), "Rage Orbit", function()
     CFG.RageOrbit = not CFG.RageOrbit
     if CFG.RageOrbit then resetRageOrbit() end
+    syncUndergroundWithRage()
     refreshGui()
 end)
 makeRow(ragePage, ro(), "Backstab", function()
     CFG.RageBackstab = not CFG.RageBackstab
     if CFG.RageBackstab then resetRageOrbit() end
+    syncUndergroundWithRage()
     refreshGui()
 end)
 makeEditRow(ragePage, ro(), "Rage FOV (px)",
@@ -2166,6 +2586,7 @@ makeRow(ragePage, ro(), "Remote Rage", function()
             if initRemoteRage() then remoteEquip() end
         end)
     end
+    syncUndergroundWithRage()
     refreshGui()
 end)
 
@@ -2200,14 +2621,74 @@ end)
 
 refreshWeaponSlotRow()
 
+-- Remote Rage 移動先（重なる / 真下 / 後ろ / 真上 をタップで切替）
+local REMOTE_PLACE_OPTIONS = { "Overlap", "Below", "Behind", "Above" }
+local REMOTE_PLACE_LABELS = {
+    Overlap = "重なる",
+    Below   = "真下",
+    Behind  = "後ろ",
+    Above   = "真上",
+}
+
+local function refreshRemotePlaceRow()
+    local lbl = rowLabels["Place"]
+    if not lbl then return end
+    local cur = CFG.RemoteRagePlace or "Overlap"
+    local jp = REMOTE_PLACE_LABELS[cur] or cur
+    lbl.Text = "Place: " .. jp .. " (" .. cur .. ")"
+    lbl.TextColor3 = COL_TEXT
+end
+
+makeRow(ragePage, ro(), "Place", function()
+    local cur = CFG.RemoteRagePlace or "Overlap"
+    local idx = 1
+    for i, name in ipairs(REMOTE_PLACE_OPTIONS) do
+        if name == cur then
+            idx = i
+            break
+        end
+    end
+    local nextName = REMOTE_PLACE_OPTIONS[(idx % #REMOTE_PLACE_OPTIONS) + 1]
+    CFG.RemoteRagePlace = nextName
+    refreshRemotePlaceRow()
+    markConfigDirty()
+    -- Remote Rage 実行中なら次の Heartbeat で新しい移動先へ切り替える
+    Remote.moveMode = nil
+    Remote.moveCF = nil
+end)
+
+refreshRemotePlaceRow()
+
+makeRow(ragePage, ro(), "Void Hide", function()
+    CFG.VoidHide = not CFG.VoidHide
+    syncUndergroundWithRage()
+    refreshGui()
+end)
+
 makeEditRow(ragePage, ro(), "Remote Fire Rate",
     function() return CFG.RemoteRageFireRate end,
     function(v) CFG.RemoteRageFireRate = v end,
     function(v) return math.max(v, 0.0001) end)
-makeEditRow(ragePage, ro(), "Remote Range",
-    function() return CFG.RemoteRageRange end,
-    function(v) CFG.RemoteRageRange = v end,
-    function(v) return math.max(v, 1) end)
+makeEditRow(ragePage, ro(), "Remote Move Interval",
+    function() return CFG.RemoteRageMoveInterval end,
+    function(v) CFG.RemoteRageMoveInterval = v end,
+    function(v) return math.max(v, 0.001) end)
+makeEditRow(ragePage, ro(), "Void Range",
+    function() return CFG.RemoteRageVoidRange end,
+    function(v) CFG.RemoteRageVoidRange = v end,
+    function(v) return math.max(1, math.floor(v)) end)
+makeEditRow(ragePage, ro(), "Below Offset (studs)",
+    function() return CFG.RemoteRageBelowOffset end,
+    function(v) CFG.RemoteRageBelowOffset = v end,
+    function(v) return math.max(v, 0) end)
+makeEditRow(ragePage, ro(), "Above Offset (studs)",
+    function() return CFG.RemoteRageAboveOffset end,
+    function(v) CFG.RemoteRageAboveOffset = v end,
+    function(v) return math.max(v, 0) end)
+makeEditRow(ragePage, ro(), "Behind Offset (studs)",
+    function() return CFG.RemoteRageBehindOffset end,
+    function(v) CFG.RemoteRageBehindOffset = v end,
+    function(v) return math.max(v, 0.5) end)
 
 -- ===== Misc ページ（All Unlock / Rapid Fire / Fast Melee / Config） =====
 local miscPage = pages["Misc"]
@@ -2322,6 +2803,29 @@ makeEditRow(chrPage, cho(), "Max Double Jumps",
     function(v) CFG.MaxDoubleJumps = math.floor(v) end,
     function(v) return math.max(1, math.floor(v)) end)
 
+makeHeader(chrPage, cho(), "FLY（WASD + Space/LeftCtrl）")
+makeRow(chrPage, cho(), "Fly", function()
+    setFly(not CFG.Fly)
+end)
+makeEditRow(chrPage, cho(), "Fly Speed (studs/s)",
+    function() return CFG.FlySpeed end,
+    function(v) CFG.FlySpeed = v end,
+    function(v) return math.max(v, 1) end)
+
+makeHeader(chrPage, cho(), "NOCLIP")
+makeRow(chrPage, cho(), "Noclip", function()
+    setNoclip(not CFG.Noclip)
+end)
+
+makeHeader(chrPage, cho(), "UNDERGROUND（真下へ移動）")
+makeRow(chrPage, cho(), "Underground", function()
+    setUnderground(not CFG.Underground)
+end)
+makeEditRow(chrPage, cho(), "Underground Depth",
+    function() return CFG.UndergroundDepth end,
+    function(v) CFG.UndergroundDepth = v end,
+    function(v) return math.max(v, 0) end)
+
 makeHeader(chrPage, cho(), "HIDE ORBIT")
 makeRow(chrPage, cho(), "Hide Orbit", function()
     CFG.Hide = not CFG.Hide
@@ -2372,12 +2876,24 @@ makeKeyRow(kbPage, ko(), "Fast Melee",
 makeKeyRow(kbPage, ko(), "Remote Rage",
     function() return CFG.ToggleRemoteKey end,
     function(k) CFG.ToggleRemoteKey = k end)
+makeKeyRow(kbPage, ko(), "Void Hide",
+    function() return CFG.ToggleVoidHideKey end,
+    function(k) CFG.ToggleVoidHideKey = k end)
 makeKeyRow(kbPage, ko(), "Inf Double Jump",
     function() return CFG.ToggleDoubleJumpKey end,
     function(k) CFG.ToggleDoubleJumpKey = k end)
 makeKeyRow(kbPage, ko(), "All Unlock",
     function() return CFG.ToggleAllUnlockKey end,
     function(k) CFG.ToggleAllUnlockKey = k end)
+makeKeyRow(kbPage, ko(), "Fly",
+    function() return CFG.ToggleFlyKey end,
+    function(k) CFG.ToggleFlyKey = k end)
+makeKeyRow(kbPage, ko(), "Noclip",
+    function() return CFG.ToggleNoclipKey end,
+    function(k) CFG.ToggleNoclipKey = k end)
+makeKeyRow(kbPage, ko(), "Underground",
+    function() return CFG.ToggleUndergroundKey end,
+    function(k) CFG.ToggleUndergroundKey = k end)
 makeKeyRow(kbPage, ko(), "Hide Orbit",
     function() return CFG.ToggleHideKey end,
     function(k) CFG.ToggleHideKey = k end)
@@ -2521,7 +3037,7 @@ local function collectConfig()
         end
     end
     return {
-        Version = 1,
+        Version = 5,
         Aimbot = CFG.Aimbot,
         AimTurnBody = CFG.AimTurnBody,
         Smooth = CFG.Smooth,
@@ -2543,14 +3059,25 @@ local function collectConfig()
         HideRadius = CFG.HideRadius,
         HideSpeed = CFG.HideSpeed,
         HideCenter = { X = CFG.HideCenter.X, Y = CFG.HideCenter.Y, Z = CFG.HideCenter.Z },
+        Fly = CFG.Fly,
+        FlySpeed = CFG.FlySpeed,
+        Noclip = CFG.Noclip,
+        Underground = CFG.Underground,
+        UndergroundDepth = CFG.UndergroundDepth,
         RapidFire = CFG.RapidFire,
         RapidFireDelay = CFG.RapidFireDelay,
         FastMelee = CFG.FastMelee,
         FastMeleeDelay = CFG.FastMeleeDelay,
         RemoteRage = CFG.RemoteRage,
         RemoteRageFireRate = CFG.RemoteRageFireRate,
-        RemoteRageRange = CFG.RemoteRageRange,
+        RemoteRageMoveInterval = CFG.RemoteRageMoveInterval,
+        RemoteRageVoidRange = CFG.RemoteRageVoidRange,
+        RemoteRagePlace = CFG.RemoteRagePlace,
+        RemoteRageBelowOffset = CFG.RemoteRageBelowOffset,
+        RemoteRageAboveOffset = CFG.RemoteRageAboveOffset,
+        RemoteRageBehindOffset = CFG.RemoteRageBehindOffset,
         RemoteRageSlots = { CFG.RemoteRageSlots[1] },
+        VoidHide = CFG.VoidHide,
         InfDoubleJump = CFG.InfDoubleJump,
         MaxDoubleJumps = CFG.MaxDoubleJumps,
         AllUnlock = CFG.AllUnlock,
@@ -2570,8 +3097,12 @@ local function collectConfig()
             ToggleRapidKey = CFG.ToggleRapidKey.Name,
             ToggleMeleeKey = CFG.ToggleMeleeKey.Name,
             ToggleRemoteKey = CFG.ToggleRemoteKey.Name,
+            ToggleVoidHideKey = CFG.ToggleVoidHideKey.Name,
             ToggleDoubleJumpKey = CFG.ToggleDoubleJumpKey.Name,
             ToggleAllUnlockKey = CFG.ToggleAllUnlockKey.Name,
+            ToggleFlyKey = CFG.ToggleFlyKey.Name,
+            ToggleNoclipKey = CFG.ToggleNoclipKey.Name,
+            ToggleUndergroundKey = CFG.ToggleUndergroundKey.Name,
             ToggleHideKey = CFG.ToggleHideKey.Name,
         },
         Ignore = ignore,
@@ -2641,6 +3172,12 @@ local function applyConfig(data)
         end
     end
 
+    CFG.Fly = readBool("Fly", CFG.Fly)
+    CFG.FlySpeed = readNum("FlySpeed", CFG.FlySpeed)
+    CFG.Noclip = readBool("Noclip", CFG.Noclip)
+    CFG.Underground = readBool("Underground", CFG.Underground)
+    CFG.UndergroundDepth = readNum("UndergroundDepth", CFG.UndergroundDepth)
+
     CFG.RapidFire = readBool("RapidFire", CFG.RapidFire)
     CFG.RapidFireDelay = readNum("RapidFireDelay", CFG.RapidFireDelay)
     CFG.FastMelee = readBool("FastMelee", CFG.FastMelee)
@@ -2648,7 +3185,20 @@ local function applyConfig(data)
 
     CFG.RemoteRage = readBool("RemoteRage", CFG.RemoteRage)
     CFG.RemoteRageFireRate = readNum("RemoteRageFireRate", CFG.RemoteRageFireRate)
-    CFG.RemoteRageRange = readNum("RemoteRageRange", CFG.RemoteRageRange)
+    CFG.RemoteRageMoveInterval = readNum("RemoteRageMoveInterval", CFG.RemoteRageMoveInterval)
+    CFG.RemoteRageVoidRange = math.floor(readNum("RemoteRageVoidRange", CFG.RemoteRageVoidRange))
+    if type(data.RemoteRagePlace) == "string" then
+        for _, name in ipairs(REMOTE_PLACE_OPTIONS) do
+            if name == data.RemoteRagePlace then
+                CFG.RemoteRagePlace = name
+                break
+            end
+        end
+    end
+    CFG.RemoteRageBelowOffset = readNum("RemoteRageBelowOffset", CFG.RemoteRageBelowOffset)
+    CFG.RemoteRageAboveOffset = readNum("RemoteRageAboveOffset", CFG.RemoteRageAboveOffset)
+    CFG.RemoteRageBehindOffset = readNum("RemoteRageBehindOffset", CFG.RemoteRageBehindOffset)
+    CFG.VoidHide = readBool("VoidHide", CFG.VoidHide)
     if type(data.RemoteRageSlots) == "table" and data.RemoteRageSlots[1] ~= nil then
         local slot = data.RemoteRageSlots[1]
         if slot == "Primary" or slot == "Secondary" or slot == "Melee" then
@@ -2690,8 +3240,12 @@ local function applyConfig(data)
         CFG.ToggleRapidKey = applyKey("ToggleRapidKey", CFG.ToggleRapidKey)
         CFG.ToggleMeleeKey = applyKey("ToggleMeleeKey", CFG.ToggleMeleeKey)
         CFG.ToggleRemoteKey = applyKey("ToggleRemoteKey", CFG.ToggleRemoteKey)
+        CFG.ToggleVoidHideKey = applyKey("ToggleVoidHideKey", CFG.ToggleVoidHideKey)
         CFG.ToggleDoubleJumpKey = applyKey("ToggleDoubleJumpKey", CFG.ToggleDoubleJumpKey)
         CFG.ToggleAllUnlockKey = applyKey("ToggleAllUnlockKey", CFG.ToggleAllUnlockKey)
+        CFG.ToggleFlyKey = applyKey("ToggleFlyKey", CFG.ToggleFlyKey)
+        CFG.ToggleNoclipKey = applyKey("ToggleNoclipKey", CFG.ToggleNoclipKey)
+        CFG.ToggleUndergroundKey = applyKey("ToggleUndergroundKey", CFG.ToggleUndergroundKey)
         CFG.ToggleHideKey = applyKey("ToggleHideKey", CFG.ToggleHideKey)
     end
 
@@ -2717,6 +3271,7 @@ local function refreshConfigFields()
         pcall(function() f.box.Text = f.get().Name end)
     end
     refreshWeaponSlotRow()
+    refreshRemotePlaceRow()
     refreshGui()
     refreshIgnoreList()
 end
@@ -2743,6 +3298,15 @@ loadConfig = function(silent)
         if not silent then print("RIVALS config invalid") end
         return false
     end
+
+    -- Rage 機能が ON の設定を読み込んだ場合は Underground を OFF にする
+    if CFG.Underground and isRageFeatureOn() then
+        CFG.Underground = false
+    end
+
+    if not CFG.Fly then stopFly() end
+    if not CFG.Noclip then restoreNoclip() end
+    if not CFG.Underground then stopUnderground() end
 
     refreshConfigFields()
 
@@ -2884,10 +3448,12 @@ UIS.InputBegan:Connect(function(input, gp)
         refreshGui()
     elseif k == CFG.ToggleRageKey then
         CFG.RageBot = not CFG.RageBot
+        syncUndergroundWithRage()
         refreshGui()
     elseif k == CFG.ToggleBackstabKey then
         CFG.RageBackstab = not CFG.RageBackstab
         if CFG.RageBackstab then resetRageOrbit() end
+        syncUndergroundWithRage()
         refreshGui()
     elseif k == CFG.ToggleHideKey then
         CFG.Hide = not CFG.Hide
@@ -2908,11 +3474,22 @@ UIS.InputBegan:Connect(function(input, gp)
                 if initRemoteRage() then remoteEquip() end
             end)
         end
+        syncUndergroundWithRage()
+        refreshGui()
+    elseif k == CFG.ToggleVoidHideKey then
+        CFG.VoidHide = not CFG.VoidHide
+        syncUndergroundWithRage()
         refreshGui()
     elseif k == CFG.ToggleDoubleJumpKey then
         setInfiniteDoubleJump(not CFG.InfDoubleJump)
     elseif k == CFG.ToggleAllUnlockKey then
         setAllUnlock(not CFG.AllUnlock)
+    elseif k == CFG.ToggleFlyKey then
+        setFly(not CFG.Fly)
+    elseif k == CFG.ToggleNoclipKey then
+        setNoclip(not CFG.Noclip)
+    elseif k == CFG.ToggleUndergroundKey then
+        setUnderground(not CFG.Underground)
     elseif k == Enum.KeyCode.F4 then
         panel.Visible = not panel.Visible
         syncToggleText()
