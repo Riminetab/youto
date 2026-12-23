@@ -1,4 +1,4 @@
---[[ RIVALS (Roblox) チートスクリプト v4.2
+--[[ RIVALS (Roblox) チートスクリプト v4.7
      機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
             レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
             Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
@@ -6,9 +6,11 @@
             ターゲット除外リスト（サーバー内プレイヤーをUIで選んで除外）/
             Rapid Fire（ガン連射）/ Fast Melee（近接高速振り）/
             Remote Rage（RIVALS内部モジュール直叩きのリモート射撃）/
-            設定パネル（数値項目をタップで編集）/
-            Weapon 1 スロット選択（Primary / Secondary / Melee を切替）
-     変更 : 設定パネル追加 / 数値項目をUIから変更可能に / Weapon 1 を Primary・Secondary・Melee から選択可能に
+            Infinite Double Jump（二段ジャンプ無限化）/
+            All Unlock（コスメティック全解放）/
+            タブ式UI（Combat / Rage / Misc / ESP / Character / Keybind）/
+            パネル長押しドラッグ移動
+     変更 : Miscタブ新設 / All Unlock 追加 / Rapid Fire・Fast Melee を Misc へ移動
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -21,12 +23,15 @@
          F6          Rapid Fire ON/OFF
          F7          Fast Melee ON/OFF
          F8          Remote Rage ON/OFF
+         F9          Infinite Double Jump ON/OFF
+         F10         All Unlock ON/OFF
        [スマホ]
          右上の UI ボタン … UIパネル表示 / 非表示
-         パネル内の各項目をタップ → ON/OFF
-         パネル下部のプレイヤー名をタップ → ターゲット除外のON/OFF
-         パネル右上の「設定」 → 数値項目の編集パネル
-         「Weapon 1: …」をタップ → Primary / Secondary / Melee を切替
+         パネル上部を長押ししてドラッグ → UI移動
+         パネル上部のタブ（Combat / Rage / Misc / ESP / Character / Keybind）をタップ → カテゴリ切替
+         各項目をタップ → ON/OFF、Weapon 1 → Primary / Secondary / Melee 切替
+         数値欄をタップ → 入力して確定（inf で無限）
+         Keybind タブ → キー名を入力して変更
          右側の AIM ボタン … 押している間エイムアシスト（体も向く）
 ]]
 
@@ -93,8 +98,17 @@ local CFG = {
     RemoteRage          = false,
     ToggleRemoteKey     = Enum.KeyCode.F8,
     RemoteRageFireRate  = 0.0005,      -- 送信間隔(秒)
-    RemoteRageRange     = 10000000000,         -- ターゲット捕捉距離(studs)
+    RemoteRageRange     = 1000000000,         -- ターゲット捕捉距離(studs)
     RemoteRageSlots     = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
+
+    -- Infinite Double Jump（アイテムの MaxDoubleJumps を書き換えて二段ジャンプ無限化）
+    InfDoubleJump       = false,
+    ToggleDoubleJumpKey = Enum.KeyCode.F9,
+    MaxDoubleJumps      = 1000000,
+
+    -- All Unlock（コスメティック全解放）
+    AllUnlock           = false,
+    ToggleAllUnlockKey  = Enum.KeyCode.F10,
 
     -- ESP
     ESP              = false,
@@ -119,6 +133,25 @@ pcall(function()
     local pg = LP:FindFirstChild("PlayerGui")
     local g = pg and pg:FindFirstChild("RivalsCheatGui")
     if g then g:Destroy() end
+end)
+
+-- Infinite Double Jump の前回購読を後始末
+local DJ_SHARED_KEY = "RivalsCheatInfiniteDoubleJump"
+local djShared = (type(shared) == "table") and shared or _G
+pcall(function()
+    local prev = djShared[DJ_SHARED_KEY]
+    if type(prev) == "table" and prev.added then
+        prev.added:Disconnect()
+    end
+    djShared[DJ_SHARED_KEY] = nil
+end)
+
+-- All Unlock の前回フックを後始末（再実行時）
+pcall(function()
+    local env = (type(getgenv) == "function") and getgenv() or _G
+    if type(env.RivalsCosmeticsCleanup) == "function" then
+        env.RivalsCosmeticsCleanup()
+    end
 end)
 
 local function isEnemy(plr)
@@ -426,7 +459,7 @@ RunService.Heartbeat:Connect(updateESP)
 -- 銃：リコイル/スプレッド/精度を 0、クールダウンを 0.001 秒に（Sniper / Crossbow / Bow / RPG は除外）
 -- 近接：各種クールダウンを 0.001 秒に
 local GUN_EXCEPTIONS = {
-    Sniper   = true,
+    Sniper   = false,
     Crossbow = true,
     Bow      = true,
     RPG      = true,
@@ -873,6 +906,614 @@ Players.PlayerRemoving:Connect(function(plr)
     Remote.deflecting[plr] = nil
 end)
 
+-- ===== Infinite Double Jump（RIVALS FighterController のアイテム MaxDoubleJumps を書き換え） =====
+-- 装備中アイテムの Info.MaxDoubleJumps を巨大な値に書き換えて、実質無限に二段ジャンプできるようにする。
+-- FighterController は PlayerScripts.Controllers.FighterController から取得（Remote Rage と共用）。
+local DJ = {
+    controller = nil,
+    fighter = nil,
+    addedConn = nil,
+    originals = setmetatable({}, { __mode = "k" }),
+}
+
+local function resolveFighterController()
+    if Remote.fighterCtrl then return Remote.fighterCtrl end
+    if DJ.controller then return DJ.controller end
+    local ok, controller = pcall(function()
+        local playerScripts = LP:FindFirstChild("PlayerScripts")
+        local controllers = playerScripts and playerScripts:FindFirstChild("Controllers")
+        local module = controllers and controllers:FindFirstChild("FighterController")
+        if not module then return nil end
+        local res = require(module)
+        if type(res) ~= "table" then return nil end
+        return res
+    end)
+    if ok and controller then
+        DJ.controller = controller
+        return controller
+    end
+    return nil
+end
+
+local function resolveLocalFighter(controller)
+    if not controller then return nil end
+    if controller.LocalFighter then return controller.LocalFighter end
+    if type(controller.GetFighter) ~= "function" then return nil end
+    local ok, fighter = pcall(function() return controller:GetFighter(LP) end)
+    if ok and fighter then return fighter end
+    if LP.Character then
+        ok, fighter = pcall(function() return controller:GetFighter(LP.Character) end)
+        if ok and fighter then return fighter end
+    end
+    return nil
+end
+
+local function applyInfiniteDoubleJumps(item)
+    if type(item) ~= "table" then return false end
+    local info = item.Info
+    if type(info) ~= "table" then return false end
+    if DJ.originals[info] == nil then
+        local cur = rawget(info, "MaxDoubleJumps")
+        DJ.originals[info] = (cur == nil) and false or cur
+    end
+    rawset(info, "MaxDoubleJumps", CFG.MaxDoubleJumps)
+    return true
+end
+
+local function disconnectDoubleJumpSignals()
+    if DJ.addedConn then
+        pcall(function() DJ.addedConn:Disconnect() end)
+        DJ.addedConn = nil
+    end
+    DJ.fighter = nil
+end
+
+local function restoreDoubleJumps()
+    for info, orig in pairs(DJ.originals) do
+        if orig == false then
+            rawset(info, "MaxDoubleJumps", nil)
+        else
+            rawset(info, "MaxDoubleJumps", orig)
+        end
+        DJ.originals[info] = nil
+    end
+end
+
+local function refreshInfiniteDoubleJumps()
+    if not CFG.InfDoubleJump then return false end
+    local controller = resolveFighterController()
+    if not controller then return false end
+    local fighter = resolveLocalFighter(controller)
+    if not fighter then return false end
+
+    if fighter ~= DJ.fighter then
+        disconnectDoubleJumpSignals()
+        DJ.fighter = fighter
+        if fighter.ItemAdded and type(fighter.ItemAdded.Connect) == "function" then
+            DJ.addedConn = fighter.ItemAdded:Connect(function(item)
+                if CFG.InfDoubleJump then
+                    applyInfiniteDoubleJumps(item)
+                end
+            end)
+            djShared[DJ_SHARED_KEY] = { added = DJ.addedConn }
+        end
+    end
+
+    if type(fighter.Items) ~= "table" then return false end
+    for _, item in pairs(fighter.Items) do
+        applyInfiniteDoubleJumps(item)
+    end
+    return true
+end
+
+-- ===== All Unlock（コスメティック全解放：貼られたスクリプトを統合） =====
+-- CosmeticLibrary.Cosmetics を全て CosmeticInventory に追加し、
+-- ReplicatedClass.Get / ClientViewModel.Get / EquipCosmetic:FireServer をフックする。
+-- CFG.AllUnlock が ON のときだけ動作。
+local COS_FOLDER = "Cryptic Hub"
+local COS_FILE = COS_FOLDER .. "/Rivals Cosmetics.json"
+
+local Cosmetics = {
+    alive = false,
+    modulesReady = false,
+    lib = nil,
+    replicated = nil,
+    vmClass = nil,
+    pdc = nil,
+    viewModels = nil,
+    classes = nil,
+    equipRemote = nil,
+    oldGet = nil,
+    oldVmGet = nil,
+    saved = {},
+    added = {},
+    slots = { Skin = true, Wrap = true, Charm = true, Finisher = true },
+    scripted = { Wrap = true, Charm = true },
+    swaps = {},
+    swapping = {},
+    moduleCache = {},
+    modelCache = {},
+}
+
+local function cosEnv()
+    if type(getgenv) == "function" then
+        local ok, e = pcall(getgenv)
+        if ok and type(e) == "table" then return e end
+    end
+    return _G
+end
+
+local function cosChild(parent, ...)
+    local node = parent
+    for _, name in ipairs({ ... }) do
+        if not node then return nil end
+        node = node:FindFirstChild(name) or node:WaitForChild(name, 1)
+        if not node then return nil end
+    end
+    return node
+end
+
+local function cosResolveModules()
+    local ok = pcall(function()
+        local rs = game:GetService("ReplicatedStorage")
+        local scripts = LP:FindFirstChild("PlayerScripts") or LP:WaitForChild("PlayerScripts", 1)
+        if not scripts then error("no PlayerScripts") end
+
+        local libModule = cosChild(rs, "Modules", "CosmeticLibrary")
+        local replicatedModule = cosChild(rs, "Modules", "ReplicatedClass")
+        local vmModule = cosChild(scripts, "Modules", "ClientReplicatedClasses", "ClientFighter", "ClientItem", "ClientViewModel")
+        local pdcModule = cosChild(scripts, "Controllers", "PlayerDataController")
+        local viewModels = cosChild(scripts, "Assets", "ViewModels")
+        local classes = cosChild(scripts, "Modules", "ViewModels")
+        local equipRemote = cosChild(rs, "Remotes", "Data", "EquipCosmetic")
+
+        if not (libModule and replicatedModule and vmModule and pdcModule
+            and viewModels and classes and equipRemote) then
+            error("modules not ready")
+        end
+
+        local lib = require(libModule)
+        local replicated = require(replicatedModule)
+        local vmClass = require(vmModule)
+        local pdc = require(pdcModule)
+
+        if type(lib) ~= "table" or type(lib.Cosmetics) ~= "table" then error("bad lib") end
+        if type(replicated) ~= "table" then error("bad replicated") end
+        if type(vmClass) ~= "table" then error("bad vm") end
+        if type(pdc) ~= "table" then error("bad pdc") end
+
+        Cosmetics.lib = lib
+        Cosmetics.replicated = replicated
+        Cosmetics.vmClass = vmClass
+        Cosmetics.pdc = pdc
+        Cosmetics.viewModels = viewModels
+        Cosmetics.classes = classes
+        Cosmetics.equipRemote = equipRemote
+        Cosmetics.modulesReady = true
+    end)
+    return ok and Cosmetics.modulesReady
+end
+
+local function cosGet(key)
+    local pdc = Cosmetics.pdc
+    if not pdc or not pdc.CurrentData then return nil end
+    local ok, v = pcall(function() return pdc.CurrentData:Get(key) end)
+    if ok then return v end
+    return nil
+end
+
+local function cosForeignFighter(object)
+    if type(object) ~= "table" then return false end
+    local item = rawget(object, "ClientItem") or object
+    local fighter = type(item) == "table" and rawget(item, "ClientFighter")
+    if type(fighter) ~= "table" then return false end
+    local owner = rawget(fighter, "Player")
+    return owner ~= nil and owner ~= LP
+end
+
+local function cosForeignArgs(...)
+    for i = 1, math.min(select("#", ...), 3) do
+        if cosForeignFighter((select(i, ...))) then
+            return true
+        end
+    end
+    return false
+end
+
+local function cosBaseOf(name)
+    local lib = Cosmetics.lib
+    local cosmetic = lib and lib.Cosmetics and lib.Cosmetics[name]
+    if cosmetic and cosmetic.Type == "Skin" and cosmetic.ItemName then
+        return cosmetic.ItemName
+    end
+    return name
+end
+
+local function cosModuleOf(name)
+    local cached = Cosmetics.moduleCache[name]
+    if cached == nil then
+        local classes = Cosmetics.classes
+        local found = classes and classes:FindFirstChild(name, true)
+        cached = found and found:IsA("ModuleScript") and found or false
+        Cosmetics.moduleCache[name] = cached
+    end
+    return cached or nil
+end
+
+local function cosHasModel(name)
+    local cached = Cosmetics.modelCache[name]
+    if cached == nil then
+        local vm = Cosmetics.viewModels
+        cached = vm ~= nil and vm:FindFirstChild(name, true) ~= nil
+        Cosmetics.modelCache[name] = cached
+    end
+    return cached
+end
+
+local function cosSkinClassFor(weapon, skin)
+    local defaultModule = cosModuleOf(weapon)
+    local skinModule = skin and cosModuleOf(skin.Name)
+    if not (defaultModule and skinModule and cosHasModel(skin.Name)) then return end
+    if skinModule.Parent ~= defaultModule.Parent and skinModule.Parent ~= defaultModule then return end
+    local loaded, skinClass = pcall(require, skinModule)
+    if loaded and type(skinClass) == "table" and type(skinClass.new) == "function" then
+        return skinClass
+    end
+end
+
+local function cosWantedSkin(weapon)
+    local picks = Cosmetics.saved[weapon]
+    local skin = picks and picks.Skin
+    if not skin then return false end
+    if cosSkinClassFor(weapon, skin) or (not cosModuleOf(skin.Name) and cosHasModel(skin.Name)) then
+        return skin.Name
+    end
+    return false
+end
+
+local function cosInstallSwap(weapon)
+    if Cosmetics.swaps[weapon] then return end
+    local defaultModule = cosModuleOf(weapon)
+    if not defaultModule then return end
+    local ok, class = pcall(require, defaultModule)
+    if not ok or type(class) ~= "table" or type(class.new) ~= "function" then return end
+    local origNew = class.new
+    Cosmetics.swaps[weapon] = { class = class, origNew = origNew, own = rawget(class, "new") ~= nil }
+    class.new = function(...)
+        local thread = coroutine.running()
+        local mine = Cosmetics.alive and not Cosmetics.swapping[thread] and not cosForeignArgs(...)
+        local picks = mine and Cosmetics.saved[weapon]
+        local skin = picks and picks.Skin
+        local skinClass = skin and cosSkinClassFor(weapon, skin)
+        if skinClass then
+            Cosmetics.swapping[thread] = { weapon = weapon, skin = skin.Name }
+            local built, object = pcall(skinClass.new, ...)
+            Cosmetics.swapping[thread] = nil
+            if built then
+                if type(object) == "table" then
+                    rawset(object, "_rivalsSkin", skin.Name)
+                end
+                return object
+            end
+        end
+        local object = origNew(...)
+        if mine and type(object) == "table" then
+            rawset(object, "_rivalsSkin", not skinClass and cosWantedSkin(weapon))
+        end
+        return object
+    end
+end
+
+local function cosRebuildHeld(weapon)
+    if not Cosmetics.alive then return end
+    if type(getgc) ~= "function" then return end
+    local wanted = cosWantedSkin(weapon)
+    local ok, gc = pcall(getgc, true)
+    if not ok or type(gc) ~= "table" then return end
+    for _, obj in ipairs(gc) do
+        if type(obj) == "table" and type(rawget(obj, "Data")) == "table"
+            and rawget(obj, "Model") and not rawget(obj, "_destroyed") then
+            local item = rawget(obj, "ClientItem")
+            if type(item) == "table" and rawget(item, "ViewModel") == obj
+                and cosBaseOf(obj.Data.Name) == weapon and not cosForeignFighter(obj)
+                and (rawget(obj, "_rivalsSkin") or false) ~= wanted then
+                local swap = Cosmetics.swaps[weapon]
+                local class = swap and swap.class or getmetatable(obj)
+                local serial = rawget(obj, "_serial")
+                if type(class) == "table" and type(class.new) == "function" and serial then
+                    pcall(function()
+                        if type(setthreadidentity) == "function" then setthreadidentity(2) end
+                        local fresh = class.new(serial, item)
+                        if type(fresh) == "table" then
+                            if rawget(fresh, "_rivalsSkin") == nil then
+                                rawset(fresh, "_rivalsSkin", wanted)
+                            end
+                            item.ViewModel = fresh
+                            pcall(obj.Destroy, obj)
+                        end
+                    end)
+                end
+            end
+        end
+    end
+end
+
+local function cosRefreshHeld(weapon, slot)
+    if slot ~= "Wrap" and slot ~= "Charm" then return end
+    if type(getgc) ~= "function" then return end
+    local ok, gc = pcall(getgc, true)
+    if not ok or type(gc) ~= "table" then return end
+    for _, obj in ipairs(gc) do
+        if type(obj) == "table" and type(rawget(obj, "Data")) == "table"
+            and rawget(obj, "ClientItem") and rawget(obj, "Model")
+            and not rawget(obj, "_destroyed") and not cosForeignFighter(obj)
+            and cosBaseOf(obj.Data.Name) == weapon then
+            local entry = Cosmetics.saved[weapon] and Cosmetics.saved[weapon][slot]
+            obj.Data[slot] = entry
+            local signal = obj._value_changed_events and obj._value_changed_events[slot]
+            if signal then
+                pcall(signal.Fire, signal, entry)
+            end
+            if slot == "Wrap" and obj._UpdateWrap then
+                pcall(obj._UpdateWrap, obj)
+            end
+        end
+    end
+end
+
+local function cosFlush()
+    pcall(function()
+        if type(isfolder) ~= "function" or type(makefolder) ~= "function"
+            or type(writefile) ~= "function" then return end
+        if not isfolder(COS_FOLDER) then
+            makefolder(COS_FOLDER)
+        end
+        writefile(COS_FILE, game:GetService("HttpService"):JSONEncode(Cosmetics.saved))
+    end)
+end
+
+local function cosFind(weapon)
+    local list = cosGet("WeaponInventory")
+    if not list then return end
+    for _, w in pairs(list) do
+        if w.Name == weapon then
+            return w
+        end
+    end
+end
+
+local function cosEquip(weapon, slot, name, extra)
+    local w = cosFind(weapon)
+    if not w then return false end
+    local entry
+    if name then
+        entry = { Name = name, Inverted = slot == "Wrap" and extra and extra.IsInverted or nil }
+    end
+    w[slot] = entry
+    Cosmetics.saved[weapon] = Cosmetics.saved[weapon] or {}
+    Cosmetics.saved[weapon][slot] = entry
+    if slot == "Skin" then
+        cosInstallSwap(weapon)
+        task.spawn(cosRebuildHeld, weapon)
+    end
+    cosFlush()
+    cosRefreshHeld(weapon, slot)
+    return true
+end
+
+local cosStop
+
+local function cosApply()
+    local lib = Cosmetics.lib
+    local replicated = Cosmetics.replicated
+    local vmClass = Cosmetics.vmClass
+    local equipRemote = Cosmetics.equipRemote
+
+    local inv = cosGet("CosmeticInventory")
+    if not inv then return false end
+
+    -- 所持コスメティックを全解放
+    Cosmetics.added = {}
+    for name in pairs(lib.Cosmetics) do
+        if inv[name] == nil then
+            inv[name] = true
+            Cosmetics.added[name] = true
+        end
+    end
+
+    -- Cryptic Hub の保存ファイルがあれば読み込む
+    Cosmetics.saved = {}
+    pcall(function()
+        if type(isfile) == "function" and type(readfile) == "function" and isfile(COS_FILE) then
+            local http = game:GetService("HttpService")
+            local decoded = http:JSONDecode(readfile(COS_FILE))
+            if type(decoded) == "table" then
+                Cosmetics.saved = decoded
+            end
+        end
+    end)
+
+    for weapon, picks in pairs(Cosmetics.saved) do
+        if type(picks) == "table" then
+            local w = cosFind(weapon)
+            if w then
+                for slot, entry in pairs(picks) do
+                    if Cosmetics.slots[slot] and type(entry) == "table"
+                        and entry.Name and lib.Cosmetics[entry.Name] then
+                        w[slot] = entry
+                    end
+                end
+            end
+        end
+    end
+
+    Cosmetics.moduleCache = {}
+    Cosmetics.modelCache = {}
+    Cosmetics.swaps = {}
+    Cosmetics.swapping = {}
+    Cosmetics.alive = true
+
+    for weapon, picks in pairs(Cosmetics.saved) do
+        if type(picks) == "table" and picks.Skin then
+            cosInstallSwap(weapon)
+        end
+    end
+
+    -- ReplicatedClass.Get フック
+    local oldGet = rawget(replicated, "Get") or replicated.Get
+    Cosmetics.oldGet = oldGet
+    if oldGet then
+        replicated.Get = function(self, key)
+            if Cosmetics.alive and Cosmetics.slots[key] and not cosForeignFighter(self) then
+                local data = rawget(self, "Data")
+                local picks = data and Cosmetics.saved[cosBaseOf(data.Name)]
+                local entry = picks and picks[key]
+                if entry ~= nil then
+                    return entry
+                end
+                if data and data.Name ~= nil and Cosmetics.scripted[key] then
+                    return nil
+                end
+            end
+            return oldGet(self, key)
+        end
+    end
+
+    -- ClientViewModel.Get フック
+    local oldVmGet = rawget(vmClass, "Get")
+    Cosmetics.oldVmGet = oldVmGet
+    vmClass.Get = function(self, key)
+        if Cosmetics.alive and key == "Name" and not cosForeignFighter(self) then
+            local data = rawget(self, "Data")
+            if data then
+                local weapon = cosBaseOf(data.Name)
+                local active = Cosmetics.swapping[coroutine.running()]
+                if active and active.weapon == weapon then
+                    return active.skin
+                end
+                local picks = Cosmetics.saved[weapon]
+                local skin = picks and picks.Skin
+                if skin and not cosModuleOf(skin.Name) and cosHasModel(skin.Name)
+                    and (data.Name == weapon or not cosModuleOf(data.Name)) then
+                    return skin.Name
+                end
+            end
+        end
+        return (oldVmGet or oldGet or replicated.Get)(self, key)
+    end
+
+    -- EquipCosmetic の FireServer を横取り
+    local env = cosEnv()
+    env.RivalsEquipHandler = function(self, ...)
+        if not Cosmetics.alive or self ~= equipRemote then return false end
+        local weapon, slot, name, extra = ...
+        return Cosmetics.slots[slot] and (name == nil or lib.Cosmetics[name])
+            and cosEquip(weapon, slot, name, extra) or false
+    end
+
+    if not env.RivalsNamecallOriginal
+        and type(hookmetamethod) == "function"
+        and type(newcclosure) == "function" then
+        local ok = pcall(function()
+            env.RivalsNamecallOriginal = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+                local handler = env.RivalsEquipHandler
+                local caller = false
+                if type(checkcaller) == "function" then
+                    local okc, res = pcall(checkcaller)
+                    caller = okc and res or false
+                end
+                local method
+                if type(getnamecallmethod) == "function" then
+                    local okm, m = pcall(getnamecallmethod)
+                    method = okm and m or nil
+                end
+                if handler and not caller and method == "FireServer" and handler(self, ...) then
+                    return
+                end
+                return env.RivalsNamecallOriginal(self, ...)
+            end))
+        end)
+        if not ok then
+            env.RivalsNamecallOriginal = nil
+        end
+    end
+
+    env.RivalsCosmeticsCleanup = cosStop
+
+    -- 保存済みスキンの適用
+    task.spawn(function()
+        for weapon, picks in pairs(Cosmetics.saved) do
+            if type(picks) == "table" and picks.Skin then
+                cosRebuildHeld(weapon)
+            end
+            cosRefreshHeld(weapon, "Wrap")
+            cosRefreshHeld(weapon, "Charm")
+        end
+    end)
+
+    return true
+end
+
+cosStop = function()
+    if not Cosmetics.alive and not Cosmetics.modulesReady then return end
+    Cosmetics.alive = false
+    local env = cosEnv()
+    env.RivalsEquipHandler = nil
+
+    pcall(function()
+        if Cosmetics.replicated and Cosmetics.oldGet then
+            Cosmetics.replicated.Get = Cosmetics.oldGet
+        end
+    end)
+    pcall(function()
+        if Cosmetics.vmClass and Cosmetics.oldVmGet ~= nil then
+            Cosmetics.vmClass.Get = Cosmetics.oldVmGet
+        end
+    end)
+    for _, swap in pairs(Cosmetics.swaps) do
+        pcall(function()
+            if swap.own then
+                swap.class.new = swap.origNew
+            else
+                swap.class.new = nil
+            end
+        end)
+    end
+
+    local cur = cosGet("CosmeticInventory")
+    if cur then
+        for name in pairs(Cosmetics.added) do
+            cur[name] = nil
+        end
+    end
+
+    Cosmetics.added = {}
+    Cosmetics.swaps = {}
+    Cosmetics.swapping = {}
+    Cosmetics.oldGet = nil
+    Cosmetics.oldVmGet = nil
+    Cosmetics.modulesReady = false
+    env.RivalsCosmeticsCleanup = nil
+end
+
+local function cosTick()
+    if not CFG.AllUnlock then
+        if Cosmetics.alive or Cosmetics.modulesReady then
+            pcall(cosStop)
+        end
+        return
+    end
+    if Cosmetics.alive then return end
+    if not Cosmetics.modulesReady then
+        if not cosResolveModules() then return end
+    end
+    if not cosGet("CosmeticInventory") or not cosGet("WeaponInventory") then return end
+    local ok = pcall(cosApply)
+    if not ok then
+        Cosmetics.modulesReady = false
+    end
+end
+
 -- ===== GUI =====
 local IS_TOUCH = UIS.TouchEnabled
 
@@ -888,6 +1529,7 @@ local COL_TEXT = Color3.fromRGB(240, 240, 245)
 local COL_ON   = Color3.fromRGB(110, 255, 150)
 local COL_OFF  = Color3.fromRGB(150, 150, 160)
 local COL_ROW  = Color3.fromRGB(30, 30, 38)
+local COL_ACTIVE = Color3.fromRGB(56, 56, 78)
 
 local toggleBtn = Instance.new("TextButton")
 toggleBtn.Name = "ToggleUIBtn"
@@ -910,7 +1552,7 @@ toggleCorner.Parent = toggleBtn
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(248, 780)
+panel.Size = UDim2.fromOffset(360, 620)
 panel.AnchorPoint = Vector2.new(1, 0)
 panel.Position = UDim2.new(1, -10, 0, 58)
 panel.BackgroundColor3 = COL_BG
@@ -922,29 +1564,226 @@ local panelCorner = Instance.new("UICorner")
 panelCorner.CornerRadius = UDim.new(0, 10)
 panelCorner.Parent = panel
 
-local title = Instance.new("TextLabel")
-title.BackgroundTransparency = 1
-title.Position = UDim2.new(0, 12, 0, 8)
-title.Size = UDim2.new(1, -86, 0, 18)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 14
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.TextColor3 = COL_TEXT
-title.Text = "RIVALS Cheat"
-title.Parent = panel
+-- ===== 上部ドラッグバー（長押しでUI移動） =====
+-- Frame は Active=true でないと入力を拾わないため TextButton を使用
+local dragBar = Instance.new("TextButton")
+dragBar.Name = "DragBar"
+dragBar.Position = UDim2.new(0, 8, 0, 4)
+dragBar.Size = UDim2.new(1, -16, 0, 26)
+dragBar.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+dragBar.BackgroundTransparency = 0.25
+dragBar.BorderSizePixel = 0
+dragBar.AutoButtonColor = false
+dragBar.Active = true
+dragBar.Text = ""
+dragBar.Parent = panel
 
+local dragBarCorner = Instance.new("UICorner")
+dragBarCorner.CornerRadius = UDim.new(0, 6)
+dragBarCorner.Parent = dragBar
+
+local dragTitle = Instance.new("TextLabel")
+dragTitle.BackgroundTransparency = 1
+dragTitle.Position = UDim2.new(0, 8, 0, 0)
+dragTitle.Size = UDim2.new(1, -100, 1, 0)
+dragTitle.Font = Enum.Font.GothamBold
+dragTitle.TextSize = 14
+dragTitle.TextXAlignment = Enum.TextXAlignment.Left
+dragTitle.TextColor3 = COL_TEXT
+dragTitle.Text = "RIVALS Cheat"
+dragTitle.Active = false
+dragTitle.Parent = dragBar
+
+local dragHint = Instance.new("TextLabel")
+dragHint.BackgroundTransparency = 1
+dragHint.AnchorPoint = Vector2.new(1, 0)
+dragHint.Position = UDim2.new(1, -6, 0, 0)
+dragHint.Size = UDim2.fromOffset(90, 26)
+dragHint.Font = Enum.Font.Gotham
+dragHint.TextSize = 9
+dragHint.TextXAlignment = Enum.TextXAlignment.Right
+dragHint.TextColor3 = COL_OFF
+dragHint.Text = "長押しで移動"
+dragHint.Active = false
+dragHint.Parent = dragBar
+
+local dragInput = nil
+local dragLastPos = Vector2.new(0, 0)
+local dragStartInputPos = Vector2.new(0, 0)
+local dragStartPanelPos = Vector2.new(0, 0)
+local dragMode = false
+local dragHoldToken = 0
+
+local function finishDrag()
+    dragMode = false
+    dragInput = nil
+    dragHoldToken = dragHoldToken + 1
+    dragHint.Text = "長押しで移動"
+end
+
+local function applyDrag()
+    if not dragMode then return end
+    local delta = dragLastPos - dragStartInputPos
+    local cam = workspace.CurrentCamera
+    local viewSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local w = panel.AbsoluteSize.X
+    local h = panel.AbsoluteSize.Y
+    local tx = math.clamp(dragStartPanelPos.X + delta.X, 0, math.max(0, viewSize.X - w))
+    local ty = math.clamp(dragStartPanelPos.Y + delta.Y, 0, math.max(0, viewSize.Y - h))
+    -- AnchorPoint(1,0) なので Position は右端基準
+    panel.Position = UDim2.fromOffset(tx + w, ty)
+end
+
+dragBar.InputBegan:Connect(function(input)
+    if input.UserInputType ~= Enum.UserInputType.Touch
+        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+        return
+    end
+    dragInput = input
+    dragLastPos = input.Position
+    dragHoldToken = dragHoldToken + 1
+    local token = dragHoldToken
+    task.delay(0.3, function()
+        if dragInput ~= input or token ~= dragHoldToken then return end
+        dragMode = true
+        dragStartInputPos = dragLastPos
+        dragStartPanelPos = panel.AbsolutePosition
+        dragHint.Text = "移動中"
+    end)
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if dragInput == nil or input ~= dragInput then return end
+    dragLastPos = input.Position
+    applyDrag()
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input == dragInput then
+        finishDrag()
+    end
+end)
+
+-- ===== タブバー =====
+local TABS = { "Combat", "Rage", "Misc", "ESP", "Character", "Keybind" }
+local tabButtons = {}
+local pages = {}
+
+local tabBar = Instance.new("Frame")
+tabBar.Name = "TabBar"
+tabBar.BackgroundTransparency = 1
+tabBar.Position = UDim2.new(0, 8, 0, 32)
+tabBar.Size = UDim2.new(1, -16, 0, 28)
+tabBar.Parent = panel
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 4)
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabLayout.Parent = tabBar
+
+local function makePage(name)
+    local p = Instance.new("ScrollingFrame")
+    p.Name = "Page_" .. name
+    p.Position = UDim2.new(0, 6, 0, 64)
+    p.Size = UDim2.new(1, -12, 1, -70)
+    p.BackgroundTransparency = 1
+    p.BorderSizePixel = 0
+    p.ScrollBarThickness = 4
+    p.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 110)
+    p.CanvasSize = UDim2.new(0, 0, 0, 0)
+    p.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    p.Visible = false
+    p.Parent = panel
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 6)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = p
+
+    pages[name] = p
+    return p
+end
+
+local showTab
+for i, name in ipairs(TABS) do
+    makePage(name)
+
+    local b = Instance.new("TextButton")
+    b.Name = "Tab_" .. name
+    b.LayoutOrder = i
+    b.Size = UDim2.new(0.166, -4, 1, 0)
+    b.BackgroundColor3 = COL_ROW
+    b.BorderSizePixel = 0
+    b.AutoButtonColor = true
+    b.Text = name
+    b.TextColor3 = COL_OFF
+    b.TextSize = 9
+    b.Font = Enum.Font.GothamBold
+    b.Parent = tabBar
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = b
+
+    tabButtons[name] = b
+    b.Activated:Connect(function()
+        showTab(name)
+    end)
+end
+
+function showTab(name)
+    for n, p in pairs(pages) do
+        p.Visible = (n == name)
+        if p.Visible then
+            p.CanvasPosition = Vector2.new(0, 0)
+        end
+    end
+    for n, b in pairs(tabButtons) do
+        if n == name then
+            b.BackgroundColor3 = COL_ACTIVE
+            b.TextColor3 = COL_ON
+        else
+            b.BackgroundColor3 = COL_ROW
+            b.TextColor3 = COL_OFF
+        end
+    end
+end
+
+-- ===== 行を作るヘルパー =====
 local rowLabels = {}
 
-local function makeRow(y, key, onClick)
+local function newCounter()
+    local n = 0
+    return function()
+        n = n + 1
+        return n
+    end
+end
+
+local function makeHeader(page, order, text)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -8, 0, 16)
+    lbl.LayoutOrder = order
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = Color3.fromRGB(170, 170, 190)
+    lbl.Text = text
+    lbl.Parent = page
+end
+
+local function makeRow(page, order, key, onClick)
     local b = Instance.new("TextButton")
     b.Name = key .. "Btn"
-    b.Size = UDim2.new(1, -20, 0, 42)
-    b.Position = UDim2.new(0, 10, 0, y)
+    b.Size = UDim2.new(1, -8, 0, 38)
+    b.LayoutOrder = order
     b.BackgroundColor3 = COL_ROW
     b.BorderSizePixel = 0
     b.AutoButtonColor = true
     b.Text = ""
-    b.Parent = panel
+    b.Parent = page
 
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, 8)
@@ -955,7 +1794,7 @@ local function makeRow(y, key, onClick)
     lbl.Position = UDim2.new(0, 12, 0, 0)
     lbl.Size = UDim2.new(1, -24, 1, 0)
     lbl.Font = Enum.Font.GothamBold
-    lbl.TextSize = 15
+    lbl.TextSize = 14
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextColor3 = COL_OFF
     lbl.Text = key .. "  [OFF]"
@@ -974,165 +1813,6 @@ local function setRow(key, on)
     end
 end
 
-local function refreshGui()
-    setRow("Aimbot", CFG.Aimbot)
-    setRow("Aim Body", CFG.AimTurnBody)
-    setRow("RageBot", CFG.RageBot)
-    setRow("ESP", CFG.ESP)
-    setRow("Hide Orbit", CFG.Hide)
-    setRow("Rage Orbit", CFG.RageOrbit)
-    setRow("Backstab", CFG.RageBackstab)
-    setRow("Rapid Fire", CFG.RapidFire)
-    setRow("Fast Melee", CFG.FastMelee)
-    setRow("Remote Rage", CFG.RemoteRage)
-end
-
-makeRow(32, "Aimbot", function()
-    CFG.Aimbot = not CFG.Aimbot
-    refreshGui()
-end)
-makeRow(80, "RageBot", function()
-    CFG.RageBot = not CFG.RageBot
-    refreshGui()
-end)
-makeRow(128, "ESP", function()
-    CFG.ESP = not CFG.ESP
-    refreshGui()
-end)
-makeRow(176, "Hide Orbit", function()
-    CFG.Hide = not CFG.Hide
-    if CFG.Hide then resetOrbit() end
-    refreshGui()
-end)
-makeRow(224, "Rage Orbit", function()
-    CFG.RageOrbit = not CFG.RageOrbit
-    if CFG.RageOrbit then resetRageOrbit() end
-    refreshGui()
-end)
-makeRow(272, "Backstab", function()
-    CFG.RageBackstab = not CFG.RageBackstab
-    if CFG.RageBackstab then resetRageOrbit() end
-    refreshGui()
-end)
-makeRow(320, "Aim Body", function()
-    CFG.AimTurnBody = not CFG.AimTurnBody
-    refreshGui()
-end)
-makeRow(368, "Rapid Fire", function()
-    CFG.RapidFire = not CFG.RapidFire
-    task.spawn(applyItemPatch)
-    refreshGui()
-end)
-makeRow(416, "Fast Melee", function()
-    CFG.FastMelee = not CFG.FastMelee
-    task.spawn(applyItemPatch)
-    refreshGui()
-end)
-makeRow(464, "Remote Rage", function()
-    CFG.RemoteRage = not CFG.RemoteRage
-    if CFG.RemoteRage then
-        task.spawn(function()
-            if initRemoteRage() then remoteEquip() end
-        end)
-    end
-    refreshGui()
-end)
-
--- ===== Weapon 1 スロット選択（Primary / Secondary / Melee をタップで切替） =====
-local SLOT_OPTIONS = { "Primary", "Secondary", "Melee" }
-
-local function refreshWeaponSlotRow()
-    local lbl = rowLabels["Weapon 1"]
-    if not lbl then return end
-    local cur = (CFG.RemoteRageSlots and CFG.RemoteRageSlots[1]) or "Melee"
-    lbl.Text = "Weapon 1: " .. cur
-    lbl.TextColor3 = COL_TEXT
-end
-
-makeRow(512, "Weapon 1", function()
-    local cur = (CFG.RemoteRageSlots and CFG.RemoteRageSlots[1]) or "Melee"
-    local idx = 1
-    for i, name in ipairs(SLOT_OPTIONS) do
-        if name == cur then
-            idx = i
-            break
-        end
-    end
-    local nextName = SLOT_OPTIONS[(idx % #SLOT_OPTIONS) + 1]
-    CFG.RemoteRageSlots[1] = nextName
-    refreshWeaponSlotRow()
-    if CFG.RemoteRage and Remote.ready then
-        task.spawn(remoteEquip)
-    end
-end)
-
-refreshWeaponSlotRow()
-
--- ===== ターゲット除外リストUI =====
-local ignoreHeader = Instance.new("TextLabel")
-ignoreHeader.BackgroundTransparency = 1
-ignoreHeader.Position = UDim2.new(0, 12, 0, 560)
-ignoreHeader.Size = UDim2.new(1, -24, 0, 16)
-ignoreHeader.Font = Enum.Font.GothamBold
-ignoreHeader.TextSize = 12
-ignoreHeader.TextXAlignment = Enum.TextXAlignment.Left
-ignoreHeader.TextColor3 = COL_TEXT
-ignoreHeader.Text = "ターゲット除外（タップで切替）"
-ignoreHeader.Parent = panel
-
-local ignoreList = Instance.new("ScrollingFrame")
-ignoreList.Name = "IgnoreList"
-ignoreList.Position = UDim2.new(0, 10, 0, 578)
-ignoreList.Size = UDim2.new(1, -20, 0, 110)
-ignoreList.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
-ignoreList.BackgroundTransparency = 0.2
-ignoreList.BorderSizePixel = 0
-ignoreList.ScrollBarThickness = 4
-ignoreList.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 110)
-ignoreList.CanvasSize = UDim2.new(0, 0, 0, 0)
-ignoreList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-ignoreList.Parent = panel
-
-local ignoreListCorner = Instance.new("UICorner")
-ignoreListCorner.CornerRadius = UDim.new(0, 8)
-ignoreListCorner.Parent = ignoreList
-
-local ignoreLayout = Instance.new("UIListLayout")
-ignoreLayout.Padding = UDim.new(0, 4)
-ignoreLayout.SortOrder = Enum.SortOrder.LayoutOrder
-ignoreLayout.Parent = ignoreList
-
-local ignoreSummary = Instance.new("TextLabel")
-ignoreSummary.BackgroundTransparency = 1
-ignoreSummary.Position = UDim2.new(0, 12, 0, 694)
-ignoreSummary.Size = UDim2.new(1, -24, 0, 30)
-ignoreSummary.Font = Enum.Font.Gotham
-ignoreSummary.TextSize = 10
-ignoreSummary.TextXAlignment = Enum.TextXAlignment.Left
-ignoreSummary.TextYAlignment = Enum.TextYAlignment.Top
-ignoreSummary.TextWrapped = true
-ignoreSummary.TextColor3 = COL_OFF
-ignoreSummary.Text = "除外: なし"
-ignoreSummary.Parent = panel
-
-local hint = Instance.new("TextLabel")
-hint.BackgroundTransparency = 1
-hint.Position = UDim2.new(0, 12, 0, 728)
-hint.Size = UDim2.new(1, -24, 0, 44)
-hint.Font = Enum.Font.Gotham
-hint.TextSize = 10
-hint.TextXAlignment = Enum.TextXAlignment.Left
-hint.TextYAlignment = Enum.TextYAlignment.Top
-hint.TextWrapped = true
-hint.TextColor3 = Color3.fromRGB(160, 160, 175)
-if IS_TOUCH then
-    hint.Text = "右上のUIボタンでパネル開閉 / AIMボタン押下中エイム / 下の名前をタップで除外 / 設定で数値変更・Weapon 1でスロット切替"
-else
-    hint.Text = "E:aim RShift:aim F2:ESP F3:rage F5:back F6:rapid F7:melee F8:remote H:hide F4:UI"
-end
-hint.Parent = panel
-
--- ===== 設定パネル（数値項目をタップで編集） =====
 local function fmtNum(v)
     if v == math.huge then return "inf" end
     if v == -math.huge then return "-inf" end
@@ -1149,101 +1829,14 @@ local function parseNum(s)
     return tonumber(s)
 end
 
-local editFields = {}
-
-local function refreshEditFields()
-    for _, f in ipairs(editFields) do
-        f.box.Text = f.format(f.get())
-    end
-end
-
-local settingsBtn = Instance.new("TextButton")
-settingsBtn.Name = "SettingsBtn"
-settingsBtn.Size = UDim2.fromOffset(64, 22)
-settingsBtn.AnchorPoint = Vector2.new(1, 0)
-settingsBtn.Position = UDim2.new(1, -10, 0, 6)
-settingsBtn.BackgroundColor3 = COL_ROW
-settingsBtn.BorderSizePixel = 0
-settingsBtn.AutoButtonColor = true
-settingsBtn.Text = "設定"
-settingsBtn.TextColor3 = COL_TEXT
-settingsBtn.TextSize = 12
-settingsBtn.Font = Enum.Font.GothamBold
-settingsBtn.Parent = panel
-
-local settingsBtnCorner = Instance.new("UICorner")
-settingsBtnCorner.CornerRadius = UDim.new(0, 6)
-settingsBtnCorner.Parent = settingsBtn
-
-local settingsPanel = Instance.new("Frame")
-settingsPanel.Name = "SettingsPanel"
-settingsPanel.Size = UDim2.fromOffset(248, 560)
-settingsPanel.AnchorPoint = Vector2.new(1, 0)
-settingsPanel.Position = UDim2.new(1, -10, 0, 58)
-settingsPanel.BackgroundColor3 = COL_BG
-settingsPanel.BackgroundTransparency = 0.1
-settingsPanel.BorderSizePixel = 0
-settingsPanel.Visible = false
-settingsPanel.Parent = gui
-
-local settingsCorner = Instance.new("UICorner")
-settingsCorner.CornerRadius = UDim.new(0, 10)
-settingsCorner.Parent = settingsPanel
-
-local settingsTitle = Instance.new("TextLabel")
-settingsTitle.BackgroundTransparency = 1
-settingsTitle.Position = UDim2.new(0, 12, 0, 8)
-settingsTitle.Size = UDim2.new(1, -90, 0, 20)
-settingsTitle.Font = Enum.Font.GothamBold
-settingsTitle.TextSize = 14
-settingsTitle.TextXAlignment = Enum.TextXAlignment.Left
-settingsTitle.TextColor3 = COL_TEXT
-settingsTitle.Text = "Settings（タップで編集）"
-settingsTitle.Parent = settingsPanel
-
-local closeSettingsBtn = Instance.new("TextButton")
-closeSettingsBtn.Name = "CloseSettingsBtn"
-closeSettingsBtn.Size = UDim2.fromOffset(64, 22)
-closeSettingsBtn.AnchorPoint = Vector2.new(1, 0)
-closeSettingsBtn.Position = UDim2.new(1, -10, 0, 6)
-closeSettingsBtn.BackgroundColor3 = COL_ROW
-closeSettingsBtn.BorderSizePixel = 0
-closeSettingsBtn.AutoButtonColor = true
-closeSettingsBtn.Text = "戻る"
-closeSettingsBtn.TextColor3 = COL_TEXT
-closeSettingsBtn.TextSize = 12
-closeSettingsBtn.Font = Enum.Font.GothamBold
-closeSettingsBtn.Parent = settingsPanel
-
-local closeSettingsCorner = Instance.new("UICorner")
-closeSettingsCorner.CornerRadius = UDim.new(0, 6)
-closeSettingsCorner.Parent = closeSettingsBtn
-
-local settingsList = Instance.new("ScrollingFrame")
-settingsList.Name = "SettingsList"
-settingsList.Position = UDim2.new(0, 8, 0, 34)
-settingsList.Size = UDim2.new(1, -16, 1, -42)
-settingsList.BackgroundTransparency = 1
-settingsList.BorderSizePixel = 0
-settingsList.ScrollBarThickness = 4
-settingsList.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 110)
-settingsList.CanvasSize = UDim2.new(0, 0, 0, 0)
-settingsList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-settingsList.Parent = settingsPanel
-
-local settingsLayout = Instance.new("UIListLayout")
-settingsLayout.Padding = UDim.new(0, 4)
-settingsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-settingsLayout.Parent = settingsList
-
-local function makeEditRow(order, labelText, getValue, setValue, clampFn)
+local function makeEditRow(page, order, labelText, getValue, setValue, clampFn)
     local row = Instance.new("Frame")
     row.Name = "Edit_" .. order
+    row.Size = UDim2.new(1, -8, 0, 34)
     row.LayoutOrder = order
-    row.Size = UDim2.new(1, -8, 0, 36)
     row.BackgroundColor3 = COL_ROW
     row.BorderSizePixel = 0
-    row.Parent = settingsList
+    row.Parent = page
 
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, 6)
@@ -1252,9 +1845,9 @@ local function makeEditRow(order, labelText, getValue, setValue, clampFn)
     local lbl = Instance.new("TextLabel")
     lbl.BackgroundTransparency = 1
     lbl.Position = UDim2.new(0, 10, 0, 0)
-    lbl.Size = UDim2.new(1, -112, 1, 0)
+    lbl.Size = UDim2.new(1, -122, 1, 0)
     lbl.Font = Enum.Font.Gotham
-    lbl.TextSize = 12
+    lbl.TextSize = 11
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextColor3 = COL_TEXT
     lbl.Text = labelText
@@ -1264,11 +1857,11 @@ local function makeEditRow(order, labelText, getValue, setValue, clampFn)
     box.Name = "ValueBox"
     box.AnchorPoint = Vector2.new(1, 0.5)
     box.Position = UDim2.new(1, -8, 0.5, 0)
-    box.Size = UDim2.fromOffset(92, 24)
+    box.Size = UDim2.fromOffset(100, 22)
     box.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
     box.BorderSizePixel = 0
     box.Font = Enum.Font.GothamBold
-    box.TextSize = 12
+    box.TextSize = 11
     box.TextColor3 = COL_ON
     box.ClearTextOnFocus = false
     box.Text = fmtNum(getValue())
@@ -1286,18 +1879,16 @@ local function makeEditRow(order, labelText, getValue, setValue, clampFn)
         end
         box.Text = fmtNum(getValue())
     end)
-
-    table.insert(editFields, { box = box, get = getValue, format = fmtNum })
 end
 
-local function makeVecEditRow(order, labelText, getVec, setVec)
+local function makeVecEditRow(page, order, labelText, getVec, setVec)
     local row = Instance.new("Frame")
-    row.Name = "Edit_" .. order
+    row.Name = "EditVec_" .. order
+    row.Size = UDim2.new(1, -8, 0, 34)
     row.LayoutOrder = order
-    row.Size = UDim2.new(1, -8, 0, 36)
     row.BackgroundColor3 = COL_ROW
     row.BorderSizePixel = 0
-    row.Parent = settingsList
+    row.Parent = page
 
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, 6)
@@ -1306,9 +1897,9 @@ local function makeVecEditRow(order, labelText, getVec, setVec)
     local lbl = Instance.new("TextLabel")
     lbl.BackgroundTransparency = 1
     lbl.Position = UDim2.new(0, 10, 0, 0)
-    lbl.Size = UDim2.new(1, -132, 1, 0)
+    lbl.Size = UDim2.new(1, -142, 1, 0)
     lbl.Font = Enum.Font.Gotham
-    lbl.TextSize = 12
+    lbl.TextSize = 11
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextColor3 = COL_TEXT
     lbl.Text = labelText
@@ -1318,11 +1909,11 @@ local function makeVecEditRow(order, labelText, getVec, setVec)
     box.Name = "ValueBox"
     box.AnchorPoint = Vector2.new(1, 0.5)
     box.Position = UDim2.new(1, -8, 0.5, 0)
-    box.Size = UDim2.fromOffset(110, 24)
+    box.Size = UDim2.fromOffset(122, 22)
     box.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
     box.BorderSizePixel = 0
     box.Font = Enum.Font.GothamBold
-    box.TextSize = 11
+    box.TextSize = 10
     box.TextColor3 = COL_ON
     box.ClearTextOnFocus = false
     box.Parent = row
@@ -1344,40 +1935,387 @@ local function makeVecEditRow(order, labelText, getVec, setVec)
         end
         box.Text = fmtVec(getVec())
     end)
-
-    table.insert(editFields, { box = box, get = getVec, format = fmtVec })
 end
 
-makeEditRow(1, "Smooth (0.01-1)", function() return CFG.Smooth end, function(v) CFG.Smooth = v end,
+local function parseKeyCode(text)
+    local name = string.gsub(text or "", "%s", "")
+    if name == "" then return nil end
+    local lowered = string.lower(name)
+    for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
+        if string.lower(item.Name) == lowered then
+            return item
+        end
+    end
+    return nil
+end
+
+local function makeKeyRow(page, order, labelText, getKey, setKey)
+    local row = Instance.new("Frame")
+    row.Name = "Key_" .. order
+    row.Size = UDim2.new(1, -8, 0, 34)
+    row.LayoutOrder = order
+    row.BackgroundColor3 = COL_ROW
+    row.BorderSizePixel = 0
+    row.Parent = page
+
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Size = UDim2.new(1, -122, 1, 0)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextColor3 = COL_TEXT
+    lbl.Text = labelText
+    lbl.Parent = row
+
+    local box = Instance.new("TextBox")
+    box.Name = "KeyBox"
+    box.AnchorPoint = Vector2.new(1, 0.5)
+    box.Position = UDim2.new(1, -8, 0.5, 0)
+    box.Size = UDim2.fromOffset(100, 22)
+    box.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+    box.BorderSizePixel = 0
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 11
+    box.TextColor3 = COL_ON
+    box.ClearTextOnFocus = false
+    box.Text = getKey().Name
+    box.Parent = row
+
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 5)
+    bc.Parent = box
+
+    box.FocusLost:Connect(function()
+        local kc = parseKeyCode(box.Text)
+        if kc then
+            setKey(kc)
+            box.Text = kc.Name
+        else
+            box.Text = getKey().Name
+        end
+    end)
+end
+
+-- ===== 共通リフレッシュ =====
+local function refreshGui()
+    setRow("Aimbot", CFG.Aimbot)
+    setRow("Aim Body", CFG.AimTurnBody)
+    setRow("RageBot", CFG.RageBot)
+    setRow("Rage Orbit", CFG.RageOrbit)
+    setRow("Backstab", CFG.RageBackstab)
+    setRow("Remote Rage", CFG.RemoteRage)
+    setRow("All Unlock", CFG.AllUnlock)
+    setRow("Rapid Fire", CFG.RapidFire)
+    setRow("Fast Melee", CFG.FastMelee)
+    setRow("ESP", CFG.ESP)
+    setRow("Inf Double Jump", CFG.InfDoubleJump)
+    setRow("Hide Orbit", CFG.Hide)
+    setRow("Hide Face Tangent", CFG.HideFaceTangent)
+end
+
+local function setInfiniteDoubleJump(on)
+    CFG.InfDoubleJump = on
+    if on then
+        task.spawn(function()
+            pcall(refreshInfiniteDoubleJumps)
+        end)
+    else
+        disconnectDoubleJumpSignals()
+        restoreDoubleJumps()
+    end
+    refreshGui()
+end
+
+local function setAllUnlock(on)
+    CFG.AllUnlock = on
+    refreshGui()
+    task.spawn(function()
+        pcall(cosTick)
+    end)
+end
+
+-- ===== Combat ページ（Aim / ターゲット除外） =====
+local combatPage = pages["Combat"]
+local co = newCounter()
+
+makeHeader(combatPage, co(), "AIM")
+makeRow(combatPage, co(), "Aimbot", function()
+    CFG.Aimbot = not CFG.Aimbot
+    refreshGui()
+end)
+makeRow(combatPage, co(), "Aim Body", function()
+    CFG.AimTurnBody = not CFG.AimTurnBody
+    refreshGui()
+end)
+makeEditRow(combatPage, co(), "Smooth (0.01-1)",
+    function() return CFG.Smooth end,
+    function(v) CFG.Smooth = v end,
     function(v) return math.clamp(v, 0.01, 1) end)
-makeEditRow(2, "Aim FOV (px)", function() return CFG.FOV end, function(v) CFG.FOV = v end,
+makeEditRow(combatPage, co(), "Aim FOV (px)",
+    function() return CFG.FOV end,
+    function(v) CFG.FOV = v end,
     function(v) return math.max(v, 0) end)
-makeEditRow(3, "Aim Distance", function() return CFG.MaxDistance end, function(v) CFG.MaxDistance = v end,
-    function(v) return math.max(v, 1) end)
-makeEditRow(4, "Rage FOV (px)", function() return CFG.RageFOV end, function(v) CFG.RageFOV = v end,
-    function(v) return math.max(v, 0) end)
-makeEditRow(5, "Rage Distance", function() return CFG.RageMaxDistance end, function(v) CFG.RageMaxDistance = v end,
-    function(v) return math.max(v, 1) end)
-makeEditRow(6, "Orbit Radius", function() return CFG.RageOrbitRadius end, function(v) CFG.RageOrbitRadius = v end,
-    function(v) return math.max(v, 0.5) end)
-makeEditRow(7, "Orbit Speed (deg/s)", function() return CFG.RageOrbitSpeed end, function(v) CFG.RageOrbitSpeed = v end)
-makeEditRow(8, "Orbit Y Offset", function() return CFG.RageOrbitYOffset end, function(v) CFG.RageOrbitYOffset = v end)
-makeEditRow(9, "Backstab Dist", function() return CFG.RageBackstabDist end, function(v) CFG.RageBackstabDist = v end,
-    function(v) return math.max(v, 0.5) end)
-makeEditRow(10, "Backstab Y Offset", function() return CFG.RageBackstabYOffset end, function(v) CFG.RageBackstabYOffset = v end)
-makeEditRow(11, "Hide Radius", function() return CFG.HideRadius end, function(v) CFG.HideRadius = v end,
-    function(v) return math.max(v, 1) end)
-makeEditRow(12, "Hide Speed (deg/s)", function() return CFG.HideSpeed end, function(v) CFG.HideSpeed = v end)
-makeVecEditRow(13, "Hide Center (X,Y,Z)", function() return CFG.HideCenter end, function(v) CFG.HideCenter = v end)
-makeEditRow(14, "Rapid Fire Delay", function() return CFG.RapidFireDelay end, function(v) CFG.RapidFireDelay = v end,
-    function(v) return math.max(v, 0.001) end)
-makeEditRow(15, "Fast Melee Delay", function() return CFG.FastMeleeDelay end, function(v) CFG.FastMeleeDelay = v end,
-    function(v) return math.max(v, 0.001) end)
-makeEditRow(16, "Remote Fire Rate", function() return CFG.RemoteRageFireRate end, function(v) CFG.RemoteRageFireRate = v end,
-    function(v) return math.max(v, 0.0001) end)
-makeEditRow(17, "Remote Range", function() return CFG.RemoteRageRange end, function(v) CFG.RemoteRageRange = v end,
+makeEditRow(combatPage, co(), "Aim Distance",
+    function() return CFG.MaxDistance end,
+    function(v) CFG.MaxDistance = v end,
     function(v) return math.max(v, 1) end)
 
+makeHeader(combatPage, co(), "TARGET EXCLUDE（タップで切替）")
+
+local ignoreSummary = Instance.new("TextLabel")
+ignoreSummary.BackgroundTransparency = 1
+ignoreSummary.LayoutOrder = co()
+ignoreSummary.Size = UDim2.new(1, -8, 0, 26)
+ignoreSummary.Font = Enum.Font.Gotham
+ignoreSummary.TextSize = 10
+ignoreSummary.TextXAlignment = Enum.TextXAlignment.Left
+ignoreSummary.TextYAlignment = Enum.TextYAlignment.Top
+ignoreSummary.TextWrapped = true
+ignoreSummary.TextColor3 = COL_OFF
+ignoreSummary.Text = "除外: なし"
+ignoreSummary.Parent = combatPage
+
+-- ===== Rage ページ（レイジ＋Remote Rage） =====
+local ragePage = pages["Rage"]
+local ro = newCounter()
+
+makeHeader(ragePage, ro(), "RAGE")
+makeRow(ragePage, ro(), "RageBot", function()
+    CFG.RageBot = not CFG.RageBot
+    refreshGui()
+end)
+makeRow(ragePage, ro(), "Rage Orbit", function()
+    CFG.RageOrbit = not CFG.RageOrbit
+    if CFG.RageOrbit then resetRageOrbit() end
+    refreshGui()
+end)
+makeRow(ragePage, ro(), "Backstab", function()
+    CFG.RageBackstab = not CFG.RageBackstab
+    if CFG.RageBackstab then resetRageOrbit() end
+    refreshGui()
+end)
+makeEditRow(ragePage, ro(), "Rage FOV (px)",
+    function() return CFG.RageFOV end,
+    function(v) CFG.RageFOV = v end,
+    function(v) return math.max(v, 0) end)
+makeEditRow(ragePage, ro(), "Rage Distance",
+    function() return CFG.RageMaxDistance end,
+    function(v) CFG.RageMaxDistance = v end,
+    function(v) return math.max(v, 1) end)
+makeEditRow(ragePage, ro(), "Orbit Radius",
+    function() return CFG.RageOrbitRadius end,
+    function(v) CFG.RageOrbitRadius = v end,
+    function(v) return math.max(v, 0.5) end)
+makeEditRow(ragePage, ro(), "Orbit Speed (deg/s)",
+    function() return CFG.RageOrbitSpeed end,
+    function(v) CFG.RageOrbitSpeed = v end)
+makeEditRow(ragePage, ro(), "Orbit Y Offset",
+    function() return CFG.RageOrbitYOffset end,
+    function(v) CFG.RageOrbitYOffset = v end)
+makeEditRow(ragePage, ro(), "Backstab Dist",
+    function() return CFG.RageBackstabDist end,
+    function(v) CFG.RageBackstabDist = v end,
+    function(v) return math.max(v, 0.5) end)
+makeEditRow(ragePage, ro(), "Backstab Y Offset",
+    function() return CFG.RageBackstabYOffset end,
+    function(v) CFG.RageBackstabYOffset = v end)
+
+makeHeader(ragePage, ro(), "REMOTE RAGE")
+makeRow(ragePage, ro(), "Remote Rage", function()
+    CFG.RemoteRage = not CFG.RemoteRage
+    if CFG.RemoteRage then
+        task.spawn(function()
+            if initRemoteRage() then remoteEquip() end
+        end)
+    end
+    refreshGui()
+end)
+
+-- Weapon 1 スロット選択（Primary / Secondary / Melee をタップで切替）
+local SLOT_OPTIONS = { "Primary", "Secondary", "Melee" }
+
+local function refreshWeaponSlotRow()
+    local lbl = rowLabels["Weapon 1"]
+    if not lbl then return end
+    local cur = (CFG.RemoteRageSlots and CFG.RemoteRageSlots[1]) or "Melee"
+    lbl.Text = "Weapon 1: " .. cur
+    lbl.TextColor3 = COL_TEXT
+end
+
+makeRow(ragePage, ro(), "Weapon 1", function()
+    local cur = (CFG.RemoteRageSlots and CFG.RemoteRageSlots[1]) or "Melee"
+    local idx = 1
+    for i, name in ipairs(SLOT_OPTIONS) do
+        if name == cur then
+            idx = i
+            break
+        end
+    end
+    local nextName = SLOT_OPTIONS[(idx % #SLOT_OPTIONS) + 1]
+    CFG.RemoteRageSlots[1] = nextName
+    refreshWeaponSlotRow()
+    if CFG.RemoteRage and Remote.ready then
+        task.spawn(remoteEquip)
+    end
+end)
+
+refreshWeaponSlotRow()
+
+makeEditRow(ragePage, ro(), "Remote Fire Rate",
+    function() return CFG.RemoteRageFireRate end,
+    function(v) CFG.RemoteRageFireRate = v end,
+    function(v) return math.max(v, 0.0001) end)
+makeEditRow(ragePage, ro(), "Remote Range",
+    function() return CFG.RemoteRageRange end,
+    function(v) CFG.RemoteRageRange = v end,
+    function(v) return math.max(v, 1) end)
+
+-- ===== Misc ページ（All Unlock / Rapid Fire / Fast Melee） =====
+local miscPage = pages["Misc"]
+local mo = newCounter()
+
+makeHeader(miscPage, mo(), "ALL UNLOCK")
+makeRow(miscPage, mo(), "All Unlock", function()
+    setAllUnlock(not CFG.AllUnlock)
+end)
+
+makeHeader(miscPage, mo(), "FIRE")
+makeRow(miscPage, mo(), "Rapid Fire", function()
+    CFG.RapidFire = not CFG.RapidFire
+    task.spawn(applyItemPatch)
+    refreshGui()
+end)
+makeRow(miscPage, mo(), "Fast Melee", function()
+    CFG.FastMelee = not CFG.FastMelee
+    task.spawn(applyItemPatch)
+    refreshGui()
+end)
+makeEditRow(miscPage, mo(), "Rapid Fire Delay",
+    function() return CFG.RapidFireDelay end,
+    function(v) CFG.RapidFireDelay = v end,
+    function(v) return math.max(v, 0.001) end)
+makeEditRow(miscPage, mo(), "Fast Melee Delay",
+    function() return CFG.FastMeleeDelay end,
+    function(v) CFG.FastMeleeDelay = v end,
+    function(v) return math.max(v, 0.001) end)
+
+-- ===== ESP ページ =====
+local espPage = pages["ESP"]
+local eo = newCounter()
+
+local function fillComp(c)
+    return math.floor(c * 255 + 0.5)
+end
+
+makeHeader(espPage, eo(), "ESP")
+makeRow(espPage, eo(), "ESP", function()
+    CFG.ESP = not CFG.ESP
+    refreshGui()
+end)
+makeEditRow(espPage, eo(), "Fill Transparency",
+    function() return CFG.FillTransparency end,
+    function(v) CFG.FillTransparency = v end,
+    function(v) return math.clamp(v, 0, 1) end)
+makeEditRow(espPage, eo(), "Fill R (0-255)",
+    function() return fillComp(CFG.Fill.R) end,
+    function(v)
+        CFG.Fill = Color3.fromRGB(math.floor(v + 0.5), fillComp(CFG.Fill.G), fillComp(CFG.Fill.B))
+    end,
+    function(v) return math.clamp(v, 0, 255) end)
+makeEditRow(espPage, eo(), "Fill G (0-255)",
+    function() return fillComp(CFG.Fill.G) end,
+    function(v)
+        CFG.Fill = Color3.fromRGB(fillComp(CFG.Fill.R), math.floor(v + 0.5), fillComp(CFG.Fill.B))
+    end,
+    function(v) return math.clamp(v, 0, 255) end)
+makeEditRow(espPage, eo(), "Fill B (0-255)",
+    function() return fillComp(CFG.Fill.B) end,
+    function(v)
+        CFG.Fill = Color3.fromRGB(fillComp(CFG.Fill.R), fillComp(CFG.Fill.G), math.floor(v + 0.5))
+    end,
+    function(v) return math.clamp(v, 0, 255) end)
+
+-- ===== Character ページ =====
+local chrPage = pages["Character"]
+local cho = newCounter()
+
+makeHeader(chrPage, cho(), "JUMP")
+makeRow(chrPage, cho(), "Inf Double Jump", function()
+    setInfiniteDoubleJump(not CFG.InfDoubleJump)
+end)
+makeEditRow(chrPage, cho(), "Max Double Jumps",
+    function() return CFG.MaxDoubleJumps end,
+    function(v) CFG.MaxDoubleJumps = math.floor(v) end,
+    function(v) return math.max(1, math.floor(v)) end)
+
+makeHeader(chrPage, cho(), "HIDE ORBIT")
+makeRow(chrPage, cho(), "Hide Orbit", function()
+    CFG.Hide = not CFG.Hide
+    if CFG.Hide then resetOrbit() end
+    refreshGui()
+end)
+makeRow(chrPage, cho(), "Hide Face Tangent", function()
+    CFG.HideFaceTangent = not CFG.HideFaceTangent
+    refreshGui()
+end)
+makeEditRow(chrPage, cho(), "Hide Radius",
+    function() return CFG.HideRadius end,
+    function(v) CFG.HideRadius = v end,
+    function(v) return math.max(v, 1) end)
+makeEditRow(chrPage, cho(), "Hide Speed (deg/s)",
+    function() return CFG.HideSpeed end,
+    function(v) CFG.HideSpeed = v end)
+makeVecEditRow(chrPage, cho(), "Hide Center (X,Y,Z)",
+    function() return CFG.HideCenter end,
+    function(v) CFG.HideCenter = v end)
+
+-- ===== Keybind ページ =====
+local kbPage = pages["Keybind"]
+local ko = newCounter()
+
+makeHeader(kbPage, ko(), "KEYBIND（欄をタップしてキー名を入力）")
+makeKeyRow(kbPage, ko(), "Aim (hold)",
+    function() return CFG.AimKey end,
+    function(k) CFG.AimKey = k end)
+makeKeyRow(kbPage, ko(), "Aim toggle",
+    function() return CFG.ToggleAimKey end,
+    function(k) CFG.ToggleAimKey = k end)
+makeKeyRow(kbPage, ko(), "ESP",
+    function() return CFG.ToggleEspKey end,
+    function(k) CFG.ToggleEspKey = k end)
+makeKeyRow(kbPage, ko(), "RageBot",
+    function() return CFG.ToggleRageKey end,
+    function(k) CFG.ToggleRageKey = k end)
+makeKeyRow(kbPage, ko(), "Backstab",
+    function() return CFG.ToggleBackstabKey end,
+    function(k) CFG.ToggleBackstabKey = k end)
+makeKeyRow(kbPage, ko(), "Rapid Fire",
+    function() return CFG.ToggleRapidKey end,
+    function(k) CFG.ToggleRapidKey = k end)
+makeKeyRow(kbPage, ko(), "Fast Melee",
+    function() return CFG.ToggleMeleeKey end,
+    function(k) CFG.ToggleMeleeKey = k end)
+makeKeyRow(kbPage, ko(), "Remote Rage",
+    function() return CFG.ToggleRemoteKey end,
+    function(k) CFG.ToggleRemoteKey = k end)
+makeKeyRow(kbPage, ko(), "Inf Double Jump",
+    function() return CFG.ToggleDoubleJumpKey end,
+    function(k) CFG.ToggleDoubleJumpKey = k end)
+makeKeyRow(kbPage, ko(), "All Unlock",
+    function() return CFG.ToggleAllUnlockKey end,
+    function(k) CFG.ToggleAllUnlockKey = k end)
+makeKeyRow(kbPage, ko(), "Hide Orbit",
+    function() return CFG.ToggleHideKey end,
+    function(k) CFG.ToggleHideKey = k end)
+makeHeader(kbPage, ko(), "※ UIパネル表示は F4 固定（例: F2 / E / RightShift）")
+
+-- ===== ターゲット除外リスト =====
 local ignoreRows = {}   -- [UserId] = { btn, lbl, name }
 
 local function updateIgnoreSummary()
@@ -1428,7 +2366,7 @@ local function refreshIgnoreList()
             b.BorderSizePixel = 0
             b.AutoButtonColor = true
             b.Text = ""
-            b.Parent = ignoreList
+            b.Parent = combatPage
 
             local c = Instance.new("UICorner")
             c.CornerRadius = UDim.new(0, 6)
@@ -1462,7 +2400,7 @@ local function refreshIgnoreList()
             end)
         end
         row.name = plr.Name
-        row.btn.LayoutOrder = i
+        row.btn.LayoutOrder = 1000 + i
         refreshIgnoreRow(plr.UserId)
     end
 
@@ -1522,37 +2460,37 @@ task.spawn(function()
     end
 end)
 
+-- Infinite Double Jump の同期（FighterController / アイテム生成が遅れた場合の追従）
+task.spawn(function()
+    while gui.Parent do
+        if CFG.InfDoubleJump then
+            pcall(refreshInfiniteDoubleJumps)
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- All Unlock の同期（モジュール・プレイヤーデータ読み込みが遅れた場合の追従）
+task.spawn(function()
+    while gui.Parent do
+        pcall(cosTick)
+        task.wait(0.5)
+    end
+end)
+
 refreshGui()
 
 local function syncToggleText()
-    toggleBtn.Text = (panel.Visible or settingsPanel.Visible) and "X" or "UI"
+    toggleBtn.Text = panel.Visible and "X" or "UI"
 end
 
 toggleBtn.Activated:Connect(function()
-    if panel.Visible or settingsPanel.Visible then
-        panel.Visible = false
-        settingsPanel.Visible = false
-    else
-        panel.Visible = true
-        settingsPanel.Visible = false
-    end
+    panel.Visible = not panel.Visible
     syncToggleText()
 end)
-
-settingsBtn.Activated:Connect(function()
-    refreshEditFields()
-    panel.Visible = false
-    settingsPanel.Visible = true
-    syncToggleText()
-end)
-
-closeSettingsBtn.Activated:Connect(function()
-    settingsPanel.Visible = false
-    panel.Visible = true
-    syncToggleText()
-end)
-
 syncToggleText()
+
+showTab("Combat")
 
 if IS_TOUCH then
     local aimBtn = Instance.new("TextButton")
@@ -1626,14 +2564,12 @@ UIS.InputBegan:Connect(function(input, gp)
             end)
         end
         refreshGui()
+    elseif k == CFG.ToggleDoubleJumpKey then
+        setInfiniteDoubleJump(not CFG.InfDoubleJump)
+    elseif k == CFG.ToggleAllUnlockKey then
+        setAllUnlock(not CFG.AllUnlock)
     elseif k == Enum.KeyCode.F4 then
-        if panel.Visible or settingsPanel.Visible then
-            panel.Visible = false
-            settingsPanel.Visible = false
-        else
-            panel.Visible = true
-            settingsPanel.Visible = false
-        end
+        panel.Visible = not panel.Visible
         syncToggleText()
     end
 end)
