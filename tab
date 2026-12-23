@@ -68,7 +68,7 @@ local CFG = {
     ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
-    AimTurnBody      = true,                 -- エイム/レイジ中に体もターゲット方向へ向ける
+    AimTurnBody      = false,                 -- エイム/レイジ中に体もターゲット方向へ向ける
     TeamCheck        = true,
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
@@ -132,19 +132,19 @@ local CFG = {
     RemoteRageBelowOffset     = 5,           -- 真下: 敵の何stud下へ移動するか
     RemoteRageAboveOffset     = 5,           -- 真上: 敵の何stud上へ移動するか
     RemoteRageBehindOffset    = 4,           -- 後ろ: 敵の何stud後ろへ移動するか
-    RemoteRageSlots           = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
+    RemoteRageSlots           = { "primary" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- Void Hide（ONのとき、敵がいないときのボイド(ランダム座標)テレポートをしない）
     VoidHide                  = false,
     ToggleVoidHideKey         = Enum.KeyCode.V,
 
     -- Infinite Double Jump（アイテムの MaxDoubleJumps を書き換えて二段ジャンプ無限化）
-    InfDoubleJump       = true,
+    InfDoubleJump       = false,
     ToggleDoubleJumpKey = Enum.KeyCode.F9,
-    MaxDoubleJumps      = 676767,
+    MaxDoubleJumps      = 1000000,
 
     -- All Unlock（コスメティック全解放）
-    AllUnlock           = true,
+    AllUnlock           = false,
     ToggleAllUnlockKey  = Enum.KeyCode.F10,
 
     -- ESP
@@ -752,7 +752,7 @@ RunService.Heartbeat:Connect(updateESP)
 -- 銃：リコイル/スプレッド/精度を 0、クールダウンを 0.001 秒に（Sniper / Crossbow / Bow / RPG は除外）
 -- 近接：各種クールダウンを 0.001 秒に
 local GUN_EXCEPTIONS = {
-    Sniper   = true,
+    Sniper   = false,
     Crossbow = true,
     Bow      = true,
     RPG      = true,
