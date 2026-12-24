@@ -1,6 +1,6 @@
---[[ RIVALS (Roblox) チートスクリプト v5.6
+--[[ RIVALS (Roblox) チートスクリプト v5.7
      機能 : ESP（壁越しハイライト）/ エイムアシスト（カメラ＋体の向き）/
-            Silent Aim（Entity タグ走査＋Raycast/UseItem フックで弾を吸わせる・FOV 10〜900）/
+            Silent Aim（Entity タグ走査＋Raycast/UseItem フックで弾を吸わせる・FOV 10〜900・自動味方判定で敵のみ）/
             レイジボット（相手の真下を中心に相手を見ながら高速周回＋体も向く）/
             Backstabレイジ（相手の真後ろに常に位置取り＋体も向く）/
             ハイド（マップ中心を円に高速旋回）/
@@ -15,7 +15,7 @@
             タブ式UI（Combat / Rage / Misc / ESP / Character / Keybind）/
             パネル長押しドラッグ移動 /
             Config 保存・読み込み（自動保存 / 自動読込）
-     変更 : Silent Aim を追加（Combatタブ・FOV 10〜900・Xキー・Keybind/Config対応）
+     変更 : Silent Aim のターゲット判定を自動味方判定（EnvironmentID / TeamID）に一本化し敵のみに適用
      操作 :
        [PC]
          E           押下中 → エイムアシスト
@@ -71,10 +71,10 @@ local CFG = {
     AimTurnBody      = false,                 -- エイム/レイジ中に体もターゲット方向へ向ける
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
-    -- Silent Aim（CollectionService の Entity を走査して弾を吸わせる）
+    -- Silent Aim（CollectionService の Entity を走査して弾を吸わせる：敵のみ）
     SilentAim          = false,
     ToggleSilentAimKey = Enum.KeyCode.X,
-    SilentAimFOV       = 300,      -- 画面中心から捕捉する半径(px) 10〜900
+    SilentAimFOV       = 900,      -- 画面中心から捕捉する半径(px) 10〜900
     SilentAimHitPart   = "Head",   -- Head / HumanoidRootPart / UpperTorso / Torso
     SilentAimShowFOV   = true,     -- FOV サークルを描画する
 
@@ -136,8 +136,8 @@ local CFG = {
     RemoteRageVoidRange       = 100000000,   -- 敵がいないときのランダム座標の範囲(0〜1億)
     RemoteRagePlace           = "Overlap",   -- 移動先: "Overlap"=重なる / "Below"=真下 / "Behind"=後ろ / "Above"=真上
     RemoteRageBelowOffset     = 5,           -- 真下: 敵の何stud下へ移動するか
-    RemoteRageAboveOffset     = 3,           -- 真上: 敵の何stud上へ移動するか
-    RemoteRageBehindOffset    = 2,           -- 後ろ: 敵の何stud後ろへ移動するか
+    RemoteRageAboveOffset     = 5,           -- 真上: 敵の何stud上へ移動するか
+    RemoteRageBehindOffset    = 4,           -- 後ろ: 敵の何stud後ろへ移動するか
     RemoteRageSlots           = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- Void Hide（ONのとき、敵がいないときのボイド(ランダム座標)テレポートをしない）
@@ -395,7 +395,6 @@ local function findTargetInfo(cam, fov, maxDist)
                     local sp, onScreen = cam:WorldToViewportPoint(head.Position)
                     if onScreen and sp.Z > 0 then
                         local score = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-                        -- 無限FOVでも同点になりにくいよう、わずかに距離で補正
                         if score >= bestScore and fov == math.huge then
                             score = score + dist * 0.0001
                         end
@@ -532,13 +531,12 @@ local function rageOrbitStep(dt)
         return
     end
 
-    -- ターゲットが変わったら周回を初期化
     if rageOrbitPlr ~= info.plr then
         rageOrbitPlr = info.plr
         rageOrbitAngle = nil
     end
 
-    local radius = math.max(CFG.RageOrbitRadius, 0.5)  -- 0.5以上にクランプ
+    local radius = math.max(CFG.RageOrbitRadius, 0.5)
 
     if rageOrbitAngle == nil then
         local dx = myRoot.Position.X - enemyPos.X
@@ -772,8 +770,8 @@ local UNDERGROUND_RESTORE = "RivalsCheatUndergroundRestore"
 
 local Underground = {
     active = false,
-    lastCF = nil,      -- 真下へ送る直前の元の位置（OFF にしたとき戻る位置）
-    fixConn = nil,     -- OFF 後に元の位置を維持するための Heartbeat 接続
+    lastCF = nil,
+    fixConn = nil,
 }
 
 local function clearUndergroundFix()
@@ -792,7 +790,6 @@ local function stopUnderground()
     Underground.lastCF = nil
     if not restoreCF then return end
 
-    -- すぐに元の位置へ戻し、サーバーへ反映されるまで数フレーム維持する
     clearUndergroundFix()
     local function applyRestore()
         local char = LP.Character
@@ -823,15 +820,12 @@ RunService.Heartbeat:Connect(function()
     local oldVel = myRoot.Velocity
     local oldRotVel = myRoot.RotVelocity
 
-    -- 元の位置を記録（OFF にしたときここへ戻す）
     Underground.active = true
     Underground.lastCF = oldCF
 
-    -- 今自分がいる場所の真下へ移動する
     local desyncPos = myRoot.Position - Vector3.new(0, CFG.UndergroundDepth, 0)
     local desyncCF = CFrame.new(desyncPos) * oldCF.Rotation
 
-    -- サーバーには真下の位置を送り、自分の画面では次の描画で元の位置に戻す
     myRoot.CFrame = desyncCF
     RunService:BindToRenderStep(UNDERGROUND_RESTORE, 100, function()
         if myRoot then
@@ -845,7 +839,7 @@ end)
 
 RunService.Heartbeat:Connect(updateESP)
 
--- ===== Rapid Fire / Fast Melee（RIVALS ItemLibrary パッチ：rscripts版を統合） =====
+-- ===== Rapid Fire / Fast Melee（RIVALS ItemLibrary パッチ） =====
 local GUN_EXCEPTIONS = {
     Sniper   = false,
     Crossbow = true,
@@ -860,8 +854,8 @@ local MELEE_FAST_PROPS = {
 }
 local FAST_VALUE = 0.001
 
-local rivalItems = nil       -- ItemLibrary.Items
-local itemOriginals = {}     -- [itemName][prop] = 元の値
+local rivalItems = nil
+local itemOriginals = {}
 local itemPatchPrinted = false
 
 local function ensureRivalItems()
@@ -912,7 +906,6 @@ local function applyItemPatch()
     local touched = false
     for name, data in pairs(items) do
         if typeof(data) == "table" then
-            -- 銃（例外アイテムはそのまま）
             local isGun = not GUN_EXCEPTIONS[name]
             for _, prop in ipairs(GUN_ZERO_PROPS) do
                 setItemProp(name, data, prop, 0, useGun and isGun)
@@ -921,7 +914,6 @@ local function applyItemPatch()
                 setItemProp(name, data, prop, FAST_VALUE, useGun and isGun)
             end
 
-            -- 近接（全アイテムの近接系プロパティ）
             for _, prop in ipairs(MELEE_FAST_PROPS) do
                 setItemProp(name, data, prop, FAST_VALUE, useMelee)
             end
@@ -1017,7 +1009,6 @@ RunService.Heartbeat:Connect(function()
         local clicked = sendMouseDown()
         task.delay(0.02, sendMouseUp)
         if not clicked then
-            -- VIMが使えない環境向けフォールバック
             pcall(function() tool:Activate() end)
         end
     end
@@ -1034,9 +1025,9 @@ local Remote = {
     deflecting = {},
     lastFire = 0,
     lastMove = 0,
-    moveCF = nil,       -- 現在のテレポート先（サーバーに送る位置）
-    moveMode = nil,     -- "enemy" = 敵基準の移動先 / "void" = ランダム座標へテレポート
-    lastHead = nil,     -- 最後に見た敵の頭（ボイドテレポート中の照準に使う）
+    moveCF = nil,
+    moveMode = nil,
+    lastHead = nil,
     lastHeadCF = nil,
     lastHeadPos = nil,
 }
@@ -1103,8 +1094,6 @@ local function remoteEquip()
     pcall(function() fc.LocalFighter:EquipItem(remoteSlotNumber()) end)
 end
 
--- 自動味方判定（EnvironmentID / TeamID）で敵を判定。
--- 自分がラウンド外（観戦中など）のときだけ、従来のデュエル判定にフォールバックする。
 local function isRemoteEnemy(player)
     if not player or player == LP then return false end
 
@@ -1133,7 +1122,6 @@ local function isRemoteEnemy(player)
     return false
 end
 
--- 無限距離・360度: 距離制限なしで一番近い敵を返す
 local function remoteGetClosestTarget()
     local char = LP.Character
     if not char then return nil end
@@ -1164,7 +1152,6 @@ local function remoteGetClosestTarget()
     return closestPlayer, closestRoot, closestHead
 end
 
--- 0〜RemoteRageVoidRange の整数ランダム座標を作る（ボイド）
 local function getRandomVoidPosition()
     local range = CFG.RemoteRageVoidRange
     return Vector3.new(
@@ -1174,8 +1161,6 @@ local function getRandomVoidPosition()
     )
 end
 
--- 選択された移動先の CFrame を作る
--- Overlap=敵と重なる / Below=真下 / Behind=真後ろ / Above=真上
 local function remotePlaceCF(targetRoot, targetHead)
     local place = CFG.RemoteRagePlace or "Overlap"
     local lookTargetPos = (targetHead or targetRoot).Position
@@ -1205,7 +1190,6 @@ local function remotePlaceCF(targetRoot, targetHead)
         return makeCF(pos)
     end
 
-    -- Overlap: 敵と全く同じ位置・向き
     return targetRoot.CFrame
 end
 
@@ -1266,27 +1250,25 @@ local function remoteStep()
     if hasEnemy then
         modeNow = "enemy"
     elseif CFG.VoidHide then
-        modeNow = nil          -- Void Hide: 敵がいないときはボイドテレポートしない
+        modeNow = nil
     else
         modeNow = "void"
     end
 
     local moveCF = nil
     if modeNow then
-        -- 0.01秒に1回、移動先を更新（敵がいなくなった瞬間はすぐボイドへ切り替える）
         if modeNow ~= Remote.moveMode or not Remote.moveCF
             or (now - Remote.lastMove) >= CFG.RemoteRageMoveInterval then
             Remote.lastMove = now
             if hasEnemy then
-                Remote.moveCF = remotePlaceCF(targetRoot, targetHead) -- 重なる/真下/後ろ/真上
+                Remote.moveCF = remotePlaceCF(targetRoot, targetHead)
             else
-                Remote.moveCF = CFrame.new(getRandomVoidPosition()) -- 0〜1億のランダム座標(ボイド)
+                Remote.moveCF = CFrame.new(getRandomVoidPosition())
             end
             Remote.moveMode = modeNow
         end
         moveCF = Remote.moveCF
 
-        -- サーバーには moveCF を送り、自分の画面では次の描画で元の位置に戻す
         local oldCF = myRoot.CFrame
         local oldVel = myRoot.Velocity
         local oldRotVel = myRoot.RotVelocity
@@ -1302,12 +1284,10 @@ local function remoteStep()
             RunService:UnbindFromRenderStep("RivalsCheatRemoteRestore")
         end)
     else
-        -- テレポートなし: 次の敵出現時に即座に移動できるよう状態をリセット
         Remote.moveMode = nil
         Remote.moveCF = nil
     end
 
-    -- 攻撃処理（敵がいなくても続ける）
     if hasEnemy and Remote.deflecting[targetPlayer] then return end
     local fc = Remote.fighterCtrl
     if not fc or not fc.LocalFighter then return end
@@ -1324,13 +1304,11 @@ local function remoteStep()
         targetCF = targetHead.CFrame
         headRef = targetHead
     elseif Remote.lastHeadPos then
-        -- ボイドテレポート中／敵がいないとき: 最後に見た敵の頭を照準に使う
         targetPos = Remote.lastHeadPos
         targetCF = Remote.lastHeadCF or CFrame.new(Remote.lastHeadPos)
         headRef = (Remote.lastHead and Remote.lastHead.Parent) and Remote.lastHead
             or char:FindFirstChild("Head") or myRoot
     else
-        -- 一度も敵を見ていない: 向いている方向へ撃つ
         targetPos = originPos + originCF.LookVector * 100
         targetCF = CFrame.new(targetPos, targetPos + originCF.LookVector)
         headRef = char:FindFirstChild("Head") or myRoot
@@ -1372,8 +1350,7 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ===== Silent Aim（CollectionService "Entity" タグ + GetEntitiesFromRaycast / UseItem.FireServer フック） =====
--- 貼られたスクリプトを統合：HUD の FOV サークルは Drawing（対応環境のみ）、
--- Gun.IsFullyAiming を true 化、GetEntitiesFromRaycast の方向を補正、UseItem の camdata を差し替える。
+-- 自動味方判定（EnvironmentID / TeamID）で敵のみを対象にする。
 local SILENT_TOKEN = {}
 local silentEnv = (type(getgenv) == "function") and getgenv() or _G
 pcall(function()
@@ -1408,9 +1385,14 @@ local function silentOwnerOf(entity)
     return nil
 end
 
+-- チームチェック：同じ Environment にいて TeamID が違う相手（= isEnemy）だけを対象にする
 local function silentTarget()
     local cam = workspace.CurrentCamera
     if not cam then return nil end
+
+    -- 自分がラウンドに参加していないと敵味方を判定できないので対象なし
+    if not if_player_is_on_round_or_another(LP) then return nil end
+
     local cs = game:GetService("CollectionService")
     local ok, entities = pcall(function() return cs:GetTagged("Entity") end)
     if not ok or type(entities) ~= "table" then return nil end
@@ -1418,20 +1400,14 @@ local function silentTarget()
     local center = cam.ViewportSize * 0.5
     local fov = math.clamp(CFG.SilentAimFOV or 300, 10, 900)
     local bestPart, bestDist = nil, fov
-    local filterTeam = if_player_is_on_round_or_another(LP)
     local myChar = LP.Character
 
     for _, entity in ipairs(entities) do
         if entity ~= nil and entity ~= myChar
             and not (myChar ~= nil and entity:IsDescendantOf(myChar)) then
             local owner = silentOwnerOf(entity)
-            local usable = true
-            if owner == LP then
-                usable = false
-            elseif owner ~= nil and filterTeam then
-                usable = isEnemy(owner)
-            end
-            if usable then
+            -- 敵と判定できた相手だけを対象にする（味方・オーナー不明は除外）
+            if owner ~= nil and owner ~= LP and isEnemy(owner) then
                 local part = entity:FindFirstChild(CFG.SilentAimHitPart or "Head", true)
                 if part and part:IsA("BasePart") then
                     local sp, onScreen = cam:WorldToViewportPoint(part.Position)
@@ -1642,7 +1618,7 @@ RunService:BindToRenderStep("RivalsCheatSilentFov", Enum.RenderPriority.Camera.V
     end)
 end)
 
--- ===== Infinite Double Jump（RIVALS FighterController のアイテム MaxDoubleJumps を書き換え） =====
+-- ===== Infinite Double Jump =====
 local DJ = {
     controller = nil,
     fighter = nil,
@@ -2043,7 +2019,6 @@ local function cosApply()
     local inv = cosGet("CosmeticInventory")
     if not inv then return false end
 
-    -- 所持コスメティックを全解放
     Cosmetics.added = {}
     for name in pairs(lib.Cosmetics) do
         if inv[name] == nil then
@@ -2052,7 +2027,6 @@ local function cosApply()
         end
     end
 
-    -- Cryptic Hub の保存ファイルがあれば読み込む
     Cosmetics.saved = {}
     pcall(function()
         if type(isfile) == "function" and type(readfile) == "function" and isfile(COS_FILE) then
@@ -2171,7 +2145,6 @@ local function cosApply()
 
     env.RivalsCosmeticsCleanup = cosStop
 
-    -- 保存済みスキンの適用
     task.spawn(function()
         for weapon, picks in pairs(Cosmetics.saved) do
             if type(picks) == "table" and picks.Skin then
@@ -2263,7 +2236,7 @@ local COL_ROW  = Color3.fromRGB(30, 30, 38)
 local COL_ACTIVE = Color3.fromRGB(56, 56, 78)
 local COL_ENEMY = Color3.fromRGB(255, 110, 110)
 
--- ===== Config 自動保存の状態（本体は下部で定義） =====
+-- ===== Config 自動保存の状態 =====
 local configReady = false
 local configDirty = false
 local saveConfig, loadConfig
@@ -2377,7 +2350,6 @@ local function applyDrag()
     local h = panel.AbsoluteSize.Y
     local tx = math.clamp(dragStartPanelPos.X + delta.X, 0, math.max(0, viewSize.X - w))
     local ty = math.clamp(dragStartPanelPos.Y + delta.Y, 0, math.max(0, viewSize.Y - h))
-    -- AnchorPoint(1,0) なので Position は右端基準
     panel.Position = UDim2.fromOffset(tx + w, ty)
 end
 
@@ -2829,13 +2801,11 @@ local function setUnderground(on)
     refreshGui()
 end
 
--- Rage タブの機能がどれか1つでも ON かどうか
 local function isRageFeatureOn()
     return CFG.RageBot == true or CFG.RageOrbit == true or CFG.RageBackstab == true
         or CFG.RemoteRage == true or CFG.VoidHide == true
 end
 
--- Rage タブの機能をどれか ON にしたら Underground を OFF にする
 local function syncUndergroundWithRage()
     if CFG.Underground and isRageFeatureOn() then
         setUnderground(false)
@@ -2868,7 +2838,7 @@ makeEditRow(combatPage, co(), "Aim Distance",
     function(v) CFG.MaxDistance = v end,
     function(v) return math.max(v, 1) end)
 
-makeHeader(combatPage, co(), "SILENT AIM")
+makeHeader(combatPage, co(), "SILENT AIM（敵のみ）")
 
 makeRow(combatPage, co(), "Silent Aim", function()
     CFG.SilentAim = not CFG.SilentAim
@@ -2986,7 +2956,6 @@ makeRow(ragePage, ro(), "Remote Rage", function()
     refreshGui()
 end)
 
--- Weapon 1 スロット選択（Primary / Secondary / Melee をタップで切替）
 local SLOT_OPTIONS = { "Primary", "Secondary", "Melee" }
 
 local function refreshWeaponSlotRow()
@@ -3017,7 +2986,6 @@ end)
 
 refreshWeaponSlotRow()
 
--- Remote Rage 移動先（重なる / 真下 / 後ろ / 真上 をタップで切替）
 local REMOTE_PLACE_OPTIONS = { "Overlap", "Below", "Behind", "Above" }
 local REMOTE_PLACE_LABELS = {
     Overlap = "重なる",
@@ -3048,7 +3016,6 @@ makeRow(ragePage, ro(), "Place", function()
     CFG.RemoteRagePlace = nextName
     refreshRemotePlaceRow()
     markConfigDirty()
-    -- Remote Rage 実行中なら次の Heartbeat で新しい移動先へ切り替える
     Remote.moveMode = nil
     Remote.moveCF = nil
 end)
@@ -3312,7 +3279,7 @@ makeKeyRow(kbPage, ko(), "Hide Orbit",
 makeHeader(kbPage, ko(), "※ UIパネル表示は F4 固定（例: F2 / E / RightShift）")
 
 -- ===== 自動味方判定リスト（UI 表示のみ：タップ不要） =====
-local teamRows = {}   -- [UserId] = { btn = Frame, lbl, name }
+local teamRows = {}
 
 local function updateTeamSummary()
     if not if_player_is_on_round_or_another(LP) then
@@ -3727,7 +3694,6 @@ loadConfig = function(silent)
         return false
     end
 
-    -- Rage 機能が ON の設定を読み込んだ場合は Underground を OFF にする
     if CFG.Underground and isRageFeatureOn() then
         CFG.Underground = false
     end
@@ -3738,7 +3704,6 @@ loadConfig = function(silent)
 
     refreshConfigFields()
 
-    -- 読み込んだ設定に合わせて各機能を再適用
     if CFG.InfDoubleJump then
         task.spawn(function() pcall(refreshInfiniteDoubleJumps) end)
     else
@@ -3800,7 +3765,7 @@ task.spawn(function()
     end
 end)
 
--- Infinite Double Jump の同期（FighterController / アイテム生成が遅れた場合の追従）
+-- Infinite Double Jump の同期
 task.spawn(function()
     while gui.Parent do
         if CFG.InfDoubleJump then
@@ -3810,7 +3775,7 @@ task.spawn(function()
     end
 end)
 
--- All Unlock の同期（モジュール・プレイヤーデータ読み込みが遅れた場合の追従）
+-- All Unlock の同期
 task.spawn(function()
     while gui.Parent do
         pcall(cosTick)
