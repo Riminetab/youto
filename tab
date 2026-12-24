@@ -68,7 +68,7 @@ local CFG = {
     ToggleAimKey     = Enum.KeyCode.RightShift, -- エイム自体のON/OFF
     FOV              = math.huge,               -- 画面中心から捕捉する半径(px) ※無限
     Smooth           = 1,                    -- 0.05=ぬるぬる / 1=即スナップ
-    AimTurnBody      = true,                 -- エイム/レイジ中に体もターゲット方向へ向ける
+    AimTurnBody      = false,                 -- エイム/レイジ中に体もターゲット方向へ向ける
     MaxDistance      = math.huge,               -- 捕捉距離 ※無限
 
     -- Silent Aim（CollectionService の Entity を走査して弾を吸わせる）
@@ -116,7 +116,7 @@ local CFG = {
     -- Underground（今いる場所の真下へ移動）
     Underground          = false,
     ToggleUndergroundKey = Enum.KeyCode.U,
-    UndergroundDepth     = 10,     -- 今いる場所から真下に何stud下がるか
+    UndergroundDepth     = 7,     -- 今いる場所から真下に何stud下がるか
 
     -- Rapid Fire（ガン連射）
     RapidFire        = false,
@@ -136,8 +136,8 @@ local CFG = {
     RemoteRageVoidRange       = 100000000,   -- 敵がいないときのランダム座標の範囲(0〜1億)
     RemoteRagePlace           = "Overlap",   -- 移動先: "Overlap"=重なる / "Below"=真下 / "Behind"=後ろ / "Above"=真上
     RemoteRageBelowOffset     = 5,           -- 真下: 敵の何stud下へ移動するか
-    RemoteRageAboveOffset     = 5,           -- 真上: 敵の何stud上へ移動するか
-    RemoteRageBehindOffset    = 4,           -- 後ろ: 敵の何stud後ろへ移動するか
+    RemoteRageAboveOffset     = 3,           -- 真上: 敵の何stud上へ移動するか
+    RemoteRageBehindOffset    = 2,           -- 後ろ: 敵の何stud後ろへ移動するか
     RemoteRageSlots           = { "Melee" }, -- 武器スロット配列。1番目（Weapon 1）をUIで Primary / Secondary / Melee から切替
 
     -- Void Hide（ONのとき、敵がいないときのボイド(ランダム座標)テレポートをしない）
@@ -145,12 +145,12 @@ local CFG = {
     ToggleVoidHideKey         = Enum.KeyCode.V,
 
     -- Infinite Double Jump（アイテムの MaxDoubleJumps を書き換えて二段ジャンプ無限化）
-    InfDoubleJump       = true,
+    InfDoubleJump       = false,
     ToggleDoubleJumpKey = Enum.KeyCode.F9,
-    MaxDoubleJumps      = 676767,
+    MaxDoubleJumps      = 1000000,
 
     -- All Unlock（コスメティック全解放）
-    AllUnlock           = true,
+    AllUnlock           = false,
     ToggleAllUnlockKey  = Enum.KeyCode.F10,
 
     -- ESP
@@ -847,7 +847,7 @@ RunService.Heartbeat:Connect(updateESP)
 
 -- ===== Rapid Fire / Fast Melee（RIVALS ItemLibrary パッチ：rscripts版を統合） =====
 local GUN_EXCEPTIONS = {
-    Sniper   = true,
+    Sniper   = false,
     Crossbow = true,
     Bow      = true,
     RPG      = true,
